@@ -1,13 +1,12 @@
 # compose-all
 
-Bash tools for running Docker Compose commands across multiple stacks and for working with a single Compose project through optional aliases.
+A Python command-line tool for running Docker Compose commands across multiple stacks. Optional Bash aliases help with a single Compose project.
 
 ## Requirements
 
-- Python 3, Docker Buildx with registry access for selective builds, and a local Docker daemon (Unix socket) for the disk-space check.
-- Bash, Docker Engine and the Docker Compose plugin (`docker compose`), with access to the daemon and stacks. `update` requires a Compose version that supports `up --wait`.
-- `tmux` and an interactive terminal for `-p` and interactive `update`; `-q update` runs sequentially without them.
-- Common Unix utilities, including `awk`, `date`, `mktemp`, `sleep`, `tail`, and `tee`.
+- Python 3.11 or later (standard library only), Docker Buildx with registry access for selective builds, and a local Docker daemon (Unix socket) for the disk-space check.
+- Docker Engine and the Docker Compose plugin (`docker compose`), with access to the daemon and stacks. `update` requires a Compose version that supports `up --wait`.
+- `tmux` and an interactive terminal for `-p`. Update uses tmux for parallel pull/build when available and falls back to sequential execution when it is missing.
 - Write permission to install the script in `/usr/local/bin`.
 
 ## Installation
@@ -15,7 +14,7 @@ Bash tools for running Docker Compose commands across multiple stacks and for wo
 From a checkout of the desired version:
 
 ```bash
-sudo install -m 0755 compose-all compose-all-check-build compose-all-check-state /usr/local/bin/
+sudo install -m 0755 compose-all /usr/local/bin/
 mkdir -p "$HOME/.docker-tools"
 install -m 0644 compose-all.conf.sample "$HOME/.docker-tools/compose-all.conf.sample"
 install -m 0644 aliases.bash "$HOME/.docker-tools/aliases.bash"
@@ -23,13 +22,13 @@ install -m 0644 aliases.bash "$HOME/.docker-tools/aliases.bash"
 
 Place `.docker-tools` in the **home directory of the user running the script**. For example, when running with `sudo` and `HOME=/root`, the files must be in `/root/.docker-tools`. The `sudo` configuration can change `HOME`: check its value in the actual environment. The configuration path is also passed to parallel processes.
 
-Create the configuration only if it does not already exist, then customize it:
+Create the configuration from the sample, then customize it:
 
 ```bash
 cp -i "$HOME/.docker-tools/compose-all.conf.sample" "$HOME/.docker-tools/compose-all.conf"
 ```
 
-The configuration is Bash code executed with the script's privileges: protect the file and its parent directories from unauthorized changes, particularly when using `sudo`. Access to the Docker daemon may also grant elevated privileges.
+Access to the Docker daemon may grant elevated privileges; protect the configuration file and its parent directory from unauthorized changes.
 
 To enable the optional aliases in interactive Bash sessions, add this to `~/.bashrc` manually:
 
@@ -41,18 +40,28 @@ Then reopen the shell or reload the file. Installation does not modify `.bashrc`
 
 ## Configuration
 
-In `~/.docker-tools/compose-all.conf`, set a base directory and the stack subdirectories in order:
+Edit `~/.docker-tools/compose-all.conf`. The `.conf` suffix is a filename convention; its contents are TOML with multiline arrays for readable stack lists. The old Bash format is unsupported. Common legacy assignments are detected and produce a migration error; other malformed TOML produces a parser error:
 
-```bash
-COMPOSE_BASE_DIR=/path/to/stacks
-SERVIZI=(database application)
-COMPOSE_UPDATE_WATCH_SECONDS=10
-COMPOSE_UPDATE_MIN_FREE_GIB=5
-COMPOSE_UPDATE_MIN_FREE_PERCENT=10
-# SERVIZI_REDUCED=(database)
+```toml
+compose_base_dir = "~/docker"
+services = [
+  "database",
+  "application",
+]
+
+[lists]
+reduced = [
+  "database",
+]
+
+[update]
+parallel = true
+watch_seconds = 10
+min_free_gib = 5
+min_free_percent = 10
 ```
 
-The sample uses `/root/docker` as an example: replace it if needed. Each stack must be accessible as `$COMPOSE_BASE_DIR/$servizio` and contain a configuration recognized by Docker Compose. Parallel processes also read the configuration file.
+The old Bash configuration format is no longer supported. Expand `~` in paths; each stack directory must contain a Docker Compose configuration.
 
 ## Usage
 
@@ -61,29 +70,30 @@ compose-all ps
 compose-all -r down
 compose-all -p pull
 compose-all -l REDUCED ps
-compose-all -q update
+compose-all -l REDUCED update -q
 compose-all update --pull-only
 compose-all update --force-build
+compose-all update --sequential
 compose-all update
 ```
 
-Commands other than `update`, together with their arguments, are passed to `docker compose` for each stack. Execution is sequential and stops at the first error; `-r` reverses the order. `-p` runs stacks in parallel in tmux panes: it does not guarantee order and is unsuitable for commands requiring interactive input. Logs remain in the indicated temporary directory and must be removed manually.
+Options `-r`, `-p` and `-l NAME` come before the Compose command. Commands other than `update`, together with their arguments, are passed to `docker compose` for each stack. Execution is sequential and stops at the first error; `-r` reverses the order. `-p` runs stacks in parallel in tmux panes: it does not guarantee order and is unsuitable for commands requiring interactive input. Retained logs are stored under `~/.docker-tools/compose-all-logs/` and can be removed manually. Run `compose-all --help` or `compose-all update --help` for command help.
 
 At the end, an indicative list shows Compose projects with active containers whose directories do not match configured stacks. Stopped stacks do not appear; errors in this check do not change the result of the main command.
 
 ### Update
 
-`update` checks configurations, available disk space and initial stack health, pulls images, selectively builds services whose base images changed, then starts only stacks requiring changes, in order. It observes started containers and logs for at least `COMPOSE_UPDATE_WATCH_SECONDS` seconds. It stops on errors or unacceptable states; no automatic rollback is performed. Compose checks use the stack directory as both their working directory and `PWD`, preserving symbolic paths.
+`update` checks configurations, available disk space and initial stack health, pulls images, verifies build provenance, selectively builds services whose base images changed, then starts only stacks requiring changes, in order. It observes started containers for at least `update.watch_seconds` seconds. Normal output marks the start and completion of each phase and groups pull, provenance and build details by stack. Every run ends with the same change report, grouped into stacks with container changes, other image changes and unchanged services. Service details are ordered as Pull, Build, Container image and Container. Compose checks use the stack directory as both their working directory and `PWD`, preserving symbolic paths.
 
-`update --pull-only` skips builds. `update --force-build` rebuilds all buildable services without checking base images; use it for Dockerfile or remote package changes when the base image is unchanged. Normal selective builds require Buildx and registry access. Missing or unverifiable provenance triggers a build; other verification failures interrupt the update. A multi-platform index digest can change even when the local platform image does not.
+`update --pull-only` skips provenance checks and builds, but still selects and starts stacks if their images or configuration require it. `update --force-build` rebuilds all buildable services without checking base images; use it for Dockerfile or remote package changes when the base image is unchanged. Normal selective builds require Buildx and registry access. Missing or unverifiable provenance triggers a build and reports the reason; other verification failures interrupt the update. A multi-platform index digest can change even when the local platform image does not.
 
-`-l NAME` selects the `SERVIZI_NAME` array; `-q` runs update sequentially without an interactive terminal and prints a summary only for changes or errors. Otherwise update requires tmux and a terminal. `-q` and `-p` cannot be combined. The summary describes relevant pull and build results, image IDs and container changes. An image ID change alone does not establish that the local platform's application code changed.
+`-l NAME` selects the array at `[lists].name`. `update -q` suppresses phase output and prints only the final change report; it also runs pull/build sequentially and requires no interactive terminal. `update.parallel` controls the default for parallel pull/build and defaults to `true`. `update --sequential` forces one run to execute those phases in sequence. If parallel mode is requested but tmux or an interactive terminal is unavailable, update falls back to sequential execution with a notice. `-q` is update-specific and follows `update`.
 
-Initial stack check output is saved in `controllo-iniziale.log` in the update log directory. If this check fails, its error is also included in `riepilogo.txt`.
+The final report is printed after every run, including runs with no changes. It lists changed services in decision order: Pull, Build, Container image, Container. Detailed logs, including provenance decisions and command output, are retained under `~/.docker-tools/compose-all-logs/` when changes or errors occur. A successful run with no changes removes its temporary run directory. `-p` command logs also use the shared log directory and remain there until removed manually.
 
-Free-space thresholds default to 5 GiB and 10% and can be changed with `COMPOSE_UPDATE_MIN_FREE_GIB` and `COMPOSE_UPDATE_MIN_FREE_PERCENT`; 0 disables the respective threshold. On OrbStack, the check runs `df` in a temporary, network-isolated container using an existing local image (busybox, alpine, bash, debian, ubuntu, nginx, httpd, redis, or python, in that order); it never pulls an image. If no image can run `df`, update stops. This measures container-visible space and does not verify separate host, VM or builder limits. Set `COMPOSE_UPDATE_CONTAINERD_ROOT` for a non-default containerd directory and `COMPOSE_UPDATE_EXTRA_SPACE_PATHS` for additional filesystems. The update stores resolved configuration fingerprints in `$HOME/.docker-tools/compose-all-state`; override with `COMPOSE_UPDATE_STATE_DIR`.
+Free-space thresholds default to 5 GiB and 10% and can be changed with `update.min_free_gib` and `update.min_free_percent`; 0 disables the respective threshold. On OrbStack, the check runs `df` in a temporary, network-isolated container using an existing local image (busybox, alpine, bash, debian, ubuntu, nginx, httpd, redis, or python, in that order); it never pulls an image. If no image can run `df`, update stops. This measures container-visible space and does not verify separate host, VM or builder limits. Set `update.containerd_root` for a non-default containerd directory and `update.extra_space_paths` for additional filesystems. The update stores resolved configuration fingerprints in `$HOME/.docker-tools/compose-all-state`; override with `update.state_dir`.
 
-**Warning:** after successful checks, update prunes stopped non-Compose containers, unused networks and images, and build cache across the entire node. This can affect resources outside the configured stacks and remove images useful for rollback. Stopped Compose containers are preserved. Observation detects only immediate problems. Leaving tmux before completion interrupts the sequence, but commands already started may continue. Logs are retained for changes or errors in quiet mode; otherwise successful quiet runs remove temporary logs.
+**Warning:** after successful checks, update prunes stopped non-Compose containers, unused networks and images, and build cache across the entire node. This can affect resources outside the configured stacks and remove images useful for rollback. Stopped Compose containers are preserved. Observation detects only immediate problems. Leaving tmux before completion interrupts the sequence, but commands already started may continue. Update logs are retained for changes or errors, including in quiet mode; successful runs with no changes remove their run logs automatically.
 
 ## Versions and releases
 
@@ -91,7 +101,7 @@ The project uses [Semantic Versioning](https://semver.org/) and Conventional Com
 
 The project is distributed under the [MIT License](LICENSE).
 
-To install a major version, select the `v1` tag in a checkout or retrieve `compose-all`, `compose-all-check-build`, `compose-all-check-state`, `compose-all.conf.sample`, and `aliases.bash` from that ref. A later installation may obtain a newer compatible release; use a full tag or commit for reproducibility. Verify file provenance and integrity before execution. The actual configuration file is not part of the distribution and must not be overwritten.
+To install a major version, select the `v1` tag in a checkout or retrieve `compose-all`, `compose-all.conf.sample`, and optional `aliases.bash` from that ref. A later installation may obtain a newer compatible release; use a full tag or commit for reproducibility. Verify file provenance and integrity before execution. The actual configuration file is not part of the distribution and must not be overwritten.
 
 Release procedure for a maintainer, after review and verification:
 

@@ -1,26 +1,32 @@
 Project handoff
 ===============
 
-The standalone compose-all repository is the intended source for independent
-distribution. The Ansible project still contains a separate copy; the OrbStack
-disk-space change has not been integrated into that copy. Deployment integration
-from a pinned standalone version has been discussed but not implemented.
+This standalone repository is the distribution source for compose-all. The
+Ansible project still has a separate copy and remains untouched; deployment
+integration from a pinned standalone version has not been implemented.
 
-Current disk-space behavior
----------------------------
-Linux uses local filesystem checks. On OrbStack, update tries the documented
-local images in order and runs df in a temporary container without network or
-pulling. It checks container-visible free space only, not separate host, VM or
-builder limits. If no suitable local image is available, update stops.
-The real OrbStack probe succeeded with a local Alpine image. Insufficient-space
-and unavailable-image cases were simulated. Full update was not run.
+Implementation context
+----------------------
+The distributed command is a single Python 3.11+ file using the standard
+library. Configuration is TOML in `~/.docker-tools/compose-all.conf`; the
+sample file is installed beside the command and beside the user configuration.
+When no configuration exists, the command suggests the installed sample and
+falls back to the sample beside the executable if needed.
 
-Open item
----------
-When the command is run directly from a checkout without prior installation,
-the missing-configuration error suggests copying an installed sample that may
-not exist. A fallback to the sample next to the executable was proposed but
-has not been implemented.
+Update checks configuration, disk space and initial stack health, pulls
+images, verifies BuildKit provenance to select build targets, starts only
+stacks requiring changes, observes them and then prunes Docker resources.
+Update output has explicit phase boundaries and per-stack details. Quiet mode
+suppresses phase output but retains the same final change report. Retained logs
+are grouped under `~/.docker-tools/compose-all-logs/`; successful no-change
+runs delete their run directory.
+
+On OrbStack, the disk check uses an existing local image to run `df` without
+network access or pulling. It measures container-visible space, not separate
+host, VM or builder limits. The probe was verified with a local Alpine image;
+insufficient-space and unavailable-image cases were simulated. A complete
+update against live stacks has not been run as part of this work.
 
 See README.md for installation, configuration, behavior, limitations and the
-release procedure. Follow AGENTS.md and CONTRIBUTING.md for future work.
+release procedure. Follow AGENTS.md and CONTRIBUTING.md for code conventions
+and future work.
