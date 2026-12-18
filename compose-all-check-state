@@ -16,7 +16,7 @@ class CheckError(Exception):
 
 def docker(directory, *args):
     env = os.environ.copy()
-    env['PWD'] = str(directory.resolve())
+    env['PWD'] = os.path.abspath(directory)
     result = subprocess.run(['docker', *args], cwd=directory, env=env, text=True, capture_output=True)
     if result.returncode:
         raise CheckError(result.stderr.strip() or 'Docker command failed')
