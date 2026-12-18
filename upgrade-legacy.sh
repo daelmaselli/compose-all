@@ -87,7 +87,7 @@ index = 0
 while index < len(tokens):
     token = tokens[index]
     index += 1
-    match = re.fullmatch(r"([A-Z][A-Z0-9_]*)=(.*)", token, re.DOTALL)
+    match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", token, re.DOTALL)
     if not match:
         fail(f"unsupported Bash syntax near {token!r}")
     name, value = match.groups()
@@ -111,7 +111,7 @@ allowed = {
     "COMPOSE_UPDATE_STATE_DIR",
 }
 for name, value in values.items():
-    if name not in allowed and not re.fullmatch(r"SERVIZI_[A-Z0-9_]+", name):
+    if name not in allowed and not re.fullmatch(r"SERVIZI_[A-Za-z0-9_]+", name):
         fail(f"unsupported setting: {name}")
     parts = value if isinstance(value, list) else [value]
     if any(any(char in part for char in "$`\\\n\r;&|<>*?[]{}~") for part in parts):
@@ -126,6 +126,8 @@ if not isinstance(services, list) or not services:
 lines = [f"compose_base_dir = {json.dumps(base, ensure_ascii=True)}"]
 array(lines, "services", services)
 lists = [(name[8:].lower(), value) for name, value in values.items() if name.startswith("SERVIZI_")]
+if len({name for name, _ in lists}) != len(lists):
+    fail("list names differ only by letter case")
 if lists:
     lines.extend(["", "[lists]"])
     for name, value in lists:
