@@ -288,6 +288,9 @@ if failed:
         for row in rows(base / 'spazio.log'):
             if row and row[0].startswith('Error:'):
                 print('  ' + row[0])
+    elif phase == 'controllo_iniziale':
+        for row in rows(base / 'controllo-iniziale.log'):
+            print('  ' + '\t'.join(row))
     for stack in stacks:
         path = base / (phase + '-' + stack + '.status')
         if path.exists() and path.read_text().strip() == 'errore':
@@ -588,7 +591,7 @@ aggiorna_stack() {
     verifica_spazio_update 2>&1 | tee "$log_update/spazio.log" || return 1
     fase_update=controllo_iniziale
     echo '==> Checking initial stack state'
-    "$script_dir/compose-all-check-state" initial "$COMPOSE_BASE_DIR" "$log_update" "$stato_compose_dir" "${ORDINATI[@]}" || return 1
+    "$script_dir/compose-all-check-state" initial "$COMPOSE_BASE_DIR" "$log_update" "$stato_compose_dir" "${ORDINATI[@]}" 2>&1 | tee "$log_update/controllo-iniziale.log" >&2 || return 1
     for servizio in "${ORDINATI[@]}"; do
         (cd "$COMPOSE_BASE_DIR/$servizio" && docker compose config --format json) > "$log_update/$servizio.config.json" || return 1
         python3 -c 'import json,sys
