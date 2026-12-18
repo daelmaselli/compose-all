@@ -306,7 +306,9 @@ def phase_run(
                 ).stdout.strip()
             panes.append((stack, pane, logfile))
             run(["tmux", "select-pane", "-t", pane, "-T", stack], check=False)
-        run(["tmux", "select-layout", "-t", session, "tiled"], check=False)
+            # Rebalance after every split so the next pane has room to grow.
+            if i:
+                run(["tmux", "select-layout", "-t", session, "tiled"])
 
         if auto_close:
             attach = subprocess.Popen(["tmux", "attach-session", "-t", session])
@@ -626,7 +628,7 @@ def check_builds(stacks, base, log_dir):
         if not sep or not name or not version:
             raise ValueError("invalid image reference: " + uri)
         qualifiers = parse_query(query)
-        if set(qualifiers) - {"platform", "repository_url"}:
+        if set(qualifiers) - {"platform", "repository_url", "digest"}:
             raise ValueError("unsupported qualifiers: " + uri)
         repo = qualifiers.get("repository_url", [])
         if len(repo) > 1:
@@ -697,6 +699,9 @@ def check_builds(stacks, base, log_dir):
             digests = material.get("Digests") or []
             if len(digests) != 1 or not digests[0].startswith("sha256:"):
                 raise ProvenanceUnavailable("base image digest missing or ambiguous")
+            qualifiers = parse_query(material.get("URI", "").partition("?")[2], keep_blank_values=True)
+            if "digest" in qualifiers and qualifiers["digest"] != digests:
+                raise ProvenanceUnavailable("base image digest qualifier missing or inconsistent")
             reference = base_ref(material)
             manifest_output = run(
                 [
