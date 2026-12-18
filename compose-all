@@ -361,11 +361,53 @@ try:
     docker_root = info.get('DockerRootDir')
     if not docker_root or not os.path.isabs(docker_root):
         raise ValueError('Docker data directory is unavailable or not absolute')
-    paths = [docker_root]
+    if info.get('OperatingSystem', '').strip().lower() == 'orbstack':
+        names = ('busybox', 'alpine', 'bash', 'debian', 'ubuntu', 'nginx', 'httpd', 'redis', 'python')
+        listing = subprocess.run(['docker', 'image', 'ls', '--format', '{{.Repository}}\t{{.ID}}'],
+                                 text=True, capture_output=True, check=True)
+        candidates = {name: [] for name in names}
+        for line in listing.stdout.splitlines():
+            parts = line.split('\t', 1)
+            if len(parts) != 2:
+                continue
+            repository, image_id = parts
+            if repository in candidates and image_id not in candidates[repository]:
+                candidates[repository].append(image_id)
+        measurement = None
+        for name in names:
+            for image_id in candidates[name]:
+                try:
+                    probe = subprocess.run(['docker', 'run', '--rm', '--network', 'none',
+                                            '--pull=never', '--entrypoint', 'df', image_id, '-Pk', '/'],
+                                           text=True, capture_output=True)
+                    if probe.returncode != 0:
+                        continue
+                    fields = probe.stdout.strip().splitlines()[-1].split()
+                    total, free = int(fields[-5]) * 1024, int(fields[-3]) * 1024
+                    if total <= 0 or free < 0 or free > total:
+                        continue
+                    measurement = (name, image_id, total, free)
+                    break
+                except (ValueError, IndexError):
+                    continue
+            if measurement:
+                break
+        if measurement is None:
+            raise ValueError('OrbStack: no suitable local image could run df; no images were pulled')
+        name, image_id, total, free = measurement
+        percent = free * 100 / total
+        print(f'OrbStack container-visible space ({name}, {image_id}): '
+              f'{free / 1024**3:.2f} GiB free ({percent:.1f}%).')
+        print('This check does not verify separate host, builder or VM limits.')
+        if free < minimum_gib * 1024**3 or free * 100 < minimum_percent * total:
+            raise ValueError(f'insufficient container-visible space: require {minimum_gib} GiB and {minimum_percent}%')
+        paths = []
+    else:
+        paths = [docker_root]
     status = info.get('DriverStatus') or []
     snapshotter = any(isinstance(row, list) and len(row) >= 2 and row[0] == 'driver-type'
                       and row[1] == 'io.containerd.snapshotter.v1' for row in status)
-    if snapshotter:
+    if snapshotter and info.get('OperatingSystem', '').strip().lower() != 'orbstack':
         if not containerd_root or not os.path.isabs(containerd_root):
             raise ValueError('COMPOSE_UPDATE_CONTAINERD_ROOT must be an absolute path')
         paths.append(containerd_root)
@@ -383,7 +425,7 @@ try:
         percent = free * 100 / total
         if free < minimum_gib * 1024**3 or free * 100 < minimum_percent * total:
             print(f'Error: insufficient space on {resolved}: {free / 1024**3:.2f} GiB free '
-                  f'({percent:.1f}%), richiesti almeno {minimum_gib} GiB e {minimum_percent}%.', file=sys.stderr)
+                  f'({percent:.1f}%), requires at least {minimum_gib} GiB and {minimum_percent}%.', file=sys.stderr)
             failed = True
     if failed:
         sys.exit(1)

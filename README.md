@@ -6,7 +6,7 @@ Bash tools for running Docker Compose commands across multiple stacks and for wo
 
 - Python 3, Docker Buildx with registry access for selective builds, and a local Docker daemon (Unix socket) for the disk-space check.
 - Bash, Docker Engine and the Docker Compose plugin (`docker compose`), with access to the daemon and stacks. `update` requires a Compose version that supports `up --wait`.
-- `tmux` and an interactive terminal for `-p` and `update`.
+- `tmux` and an interactive terminal for `-p` and interactive `update`; `-q update` runs sequentially without them.
 - Common Unix utilities, including `awk`, `date`, `mktemp`, `sleep`, `tail`, and `tee`.
 - Write permission to install the script in `/usr/local/bin`.
 
@@ -79,7 +79,7 @@ At the end, an indicative list shows Compose projects with active containers who
 
 `-l NAME` selects the `SERVIZI_NAME` array; `-q` runs update sequentially without an interactive terminal and prints a summary only for changes or errors. Otherwise update requires tmux and a terminal. `-q` and `-p` cannot be combined. The summary describes relevant pull and build results, image IDs and container changes. An image ID change alone does not establish that the local platform's application code changed.
 
-Free-space thresholds default to 5 GiB and 10% and can be changed with `COMPOSE_UPDATE_MIN_FREE_GIB` and `COMPOSE_UPDATE_MIN_FREE_PERCENT`; 0 disables the respective threshold. Set `COMPOSE_UPDATE_CONTAINERD_ROOT` for a non-default containerd directory and `COMPOSE_UPDATE_EXTRA_SPACE_PATHS` for additional filesystems. The update stores resolved configuration fingerprints in `$HOME/.docker-tools/compose-all-state`; override with `COMPOSE_UPDATE_STATE_DIR`.
+Free-space thresholds default to 5 GiB and 10% and can be changed with `COMPOSE_UPDATE_MIN_FREE_GIB` and `COMPOSE_UPDATE_MIN_FREE_PERCENT`; 0 disables the respective threshold. On OrbStack, the check runs `df` in a temporary, network-isolated container using an existing local image (busybox, alpine, bash, debian, ubuntu, nginx, httpd, redis, or python, in that order); it never pulls an image. If no image can run `df`, update stops. This measures container-visible space and does not verify separate host, VM or builder limits. Set `COMPOSE_UPDATE_CONTAINERD_ROOT` for a non-default containerd directory and `COMPOSE_UPDATE_EXTRA_SPACE_PATHS` for additional filesystems. The update stores resolved configuration fingerprints in `$HOME/.docker-tools/compose-all-state`; override with `COMPOSE_UPDATE_STATE_DIR`.
 
 **Warning:** after successful checks, update prunes stopped non-Compose containers, unused networks and images, and build cache across the entire node. This can affect resources outside the configured stacks and remove images useful for rollback. Stopped Compose containers are preserved. Observation detects only immediate problems. Leaving tmux before completion interrupts the sequence, but commands already started may continue. Logs are retained for changes or errors in quiet mode; otherwise successful quiet runs remove temporary logs.
 

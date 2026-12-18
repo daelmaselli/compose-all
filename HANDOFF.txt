@@ -1,0 +1,26 @@
+Project handoff
+===============
+
+The standalone compose-all repository is the intended source for independent
+distribution. The Ansible project still contains a separate copy; the OrbStack
+disk-space change has not been integrated into that copy. Deployment integration
+from a pinned standalone version has been discussed but not implemented.
+
+Current disk-space behavior
+---------------------------
+Linux uses local filesystem checks. On OrbStack, update tries the documented
+local images in order and runs df in a temporary container without network or
+pulling. It checks container-visible free space only, not separate host, VM or
+builder limits. If no suitable local image is available, update stops.
+The real OrbStack probe succeeded with a local Alpine image. Insufficient-space
+and unavailable-image cases were simulated. Full update was not run.
+
+Open item
+---------
+When the command is run directly from a checkout without prior installation,
+the missing-configuration error suggests copying an installed sample that may
+not exist. A fallback to the sample next to the executable was proposed but
+has not been implemented.
+
+See README.md for installation, configuration, behavior, limitations and the
+release procedure. Follow AGENTS.md and CONTRIBUTING.md for future work.
