@@ -4,6 +4,7 @@ Bash tools for running Docker Compose commands across multiple stacks and for wo
 
 ## Requirements
 
+- Python 3, Docker Buildx with registry access for selective builds, and a local Docker daemon (Unix socket) for the disk-space check.
 - Bash, Docker Engine and the Docker Compose plugin (`docker compose`), with access to the daemon and stacks. `update` requires a Compose version that supports `up --wait`.
 - `tmux` and an interactive terminal for `-p` and `update`.
 - Common Unix utilities, including `awk`, `date`, `mktemp`, `sleep`, `tail`, and `tee`.
@@ -14,7 +15,7 @@ Bash tools for running Docker Compose commands across multiple stacks and for wo
 From a checkout of the desired version:
 
 ```bash
-sudo install -m 0755 compose-all /usr/local/bin/compose-all
+sudo install -m 0755 compose-all compose-all-check-build compose-all-check-state /usr/local/bin/
 mkdir -p "$HOME/.docker-tools"
 install -m 0644 compose-all.conf.sample "$HOME/.docker-tools/compose-all.conf.sample"
 install -m 0644 aliases.bash "$HOME/.docker-tools/aliases.bash"
@@ -46,6 +47,9 @@ In `~/.docker-tools/compose-all.conf`, set a base directory and the stack subdir
 COMPOSE_BASE_DIR=/path/to/stacks
 SERVIZI=(database application)
 COMPOSE_UPDATE_WATCH_SECONDS=10
+COMPOSE_UPDATE_MIN_FREE_GIB=5
+COMPOSE_UPDATE_MIN_FREE_PERCENT=10
+# SERVIZI_REDUCED=(database)
 ```
 
 The sample uses `/root/docker` as an example: replace it if needed. Each stack must be accessible as `$COMPOSE_BASE_DIR/$servizio` and contain a configuration recognized by Docker Compose. Parallel processes also read the configuration file.
@@ -56,6 +60,10 @@ The sample uses `/root/docker` as an example: replace it if needed. Each stack m
 compose-all ps
 compose-all -r down
 compose-all -p pull
+compose-all -l REDUCED ps
+compose-all -q update
+compose-all update --pull-only
+compose-all update --force-build
 compose-all update
 ```
 
@@ -65,9 +73,15 @@ At the end, an indicative list shows Compose projects with active containers who
 
 ### Update
 
-`compose-all update` accepts no options or arguments. It checks the stack configurations, runs `pull` and `build --pull` in parallel, then runs `up -d --wait` in order. It watches containers and logs for at least `COMPOSE_UPDATE_WATCH_SECONDS` seconds, or 10 if the variable is absent; it must be a positive integer. The sequence stops on errors, new restarts, or unacceptable states and health checks. Containers that exit with code zero are allowed.
+`update` checks configurations, available disk space and initial stack health, pulls images, selectively builds services whose base images changed, then starts only stacks requiring changes, in order. It observes started containers and logs for at least `COMPOSE_UPDATE_WATCH_SECONDS` seconds. It stops on errors or unacceptable states; no automatic rollback is performed.
 
-**Warning:** after successful checks, `update` runs `docker system prune -af` across the entire node, including resources unrelated to the configured stacks. It can remove images useful for rollback, stopped containers, and unused cache; it does not remove volumes. Observation detects only immediate problems and does not guarantee future operation. There is no automatic rollback: some stacks may already be updated if an error occurs. Leaving tmux before completion interrupts the sequence, but commands already started may continue. Logs remain in the indicated locations.
+`update --pull-only` skips builds. `update --force-build` rebuilds all buildable services without checking base images; use it for Dockerfile or remote package changes when the base image is unchanged. Normal selective builds require Buildx and registry access. Missing or unverifiable provenance triggers a build; other verification failures interrupt the update. A multi-platform index digest can change even when the local platform image does not.
+
+`-l NAME` selects the `SERVIZI_NAME` array; `-q` runs update sequentially without an interactive terminal and prints a summary only for changes or errors. Otherwise update requires tmux and a terminal. `-q` and `-p` cannot be combined. The summary describes relevant pull and build results, image IDs and container changes. An image ID change alone does not establish that the local platform's application code changed.
+
+Free-space thresholds default to 5 GiB and 10% and can be changed with `COMPOSE_UPDATE_MIN_FREE_GIB` and `COMPOSE_UPDATE_MIN_FREE_PERCENT`; 0 disables the respective threshold. Set `COMPOSE_UPDATE_CONTAINERD_ROOT` for a non-default containerd directory and `COMPOSE_UPDATE_EXTRA_SPACE_PATHS` for additional filesystems. The update stores resolved configuration fingerprints in `$HOME/.docker-tools/compose-all-state`; override with `COMPOSE_UPDATE_STATE_DIR`.
+
+**Warning:** after successful checks, update prunes stopped non-Compose containers, unused networks and images, and build cache across the entire node. This can affect resources outside the configured stacks and remove images useful for rollback. Stopped Compose containers are preserved. Observation detects only immediate problems. Leaving tmux before completion interrupts the sequence, but commands already started may continue. Logs are retained for changes or errors in quiet mode; otherwise successful quiet runs remove temporary logs.
 
 ## Versions and releases
 
@@ -75,7 +89,7 @@ The project uses [Semantic Versioning](https://semver.org/) and Conventional Com
 
 The project is distributed under the [MIT License](LICENSE).
 
-To install a major version, select the `v1` tag in a checkout or retrieve the three files `compose-all`, `compose-all.conf.sample`, and `aliases.bash` from that ref. A later installation may obtain a newer compatible release; use a full tag or commit for reproducibility. Verify file provenance and integrity before execution. The actual configuration file is not part of the distribution and must not be overwritten.
+To install a major version, select the `v1` tag in a checkout or retrieve `compose-all`, `compose-all-check-build`, `compose-all-check-state`, `compose-all.conf.sample`, and `aliases.bash` from that ref. A later installation may obtain a newer compatible release; use a full tag or commit for reproducibility. Verify file provenance and integrity before execution. The actual configuration file is not part of the distribution and must not be overwritten.
 
 Release procedure for a maintainer, after review and verification:
 

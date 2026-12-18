@@ -1,9 +1,22 @@
 # Copy to ~/.docker-tools/compose-all.conf and customize.
 COMPOSE_BASE_DIR=/root/docker
 SERVIZI=(
-    # example
+    # esempio
 )
+
+# Additional lists can be selected with: compose-all -l RIDOTTI ps
+# SERVIZI_RIDOTTI=(traefik www)
 
 # Observation time after up --wait, in seconds (positive integer).
 # If omitted, compose-all update uses 10 seconds.
 COMPOSE_UPDATE_WATCH_SECONDS=10
+
+# Minimum free space before update: both thresholds apply.
+# 0 disables the respective threshold; 1 GiB is 1024^3 bytes.
+COMPOSE_UPDATE_MIN_FREE_GIB=5
+COMPOSE_UPDATE_MIN_FREE_PERCENT=10
+
+# If containerd uses a non-default directory, specify it here.
+# COMPOSE_UPDATE_CONTAINERD_ROOT=/var/lib/containerd
+# Additional filesystems to check, e.g. local builder data.
+# COMPOSE_UPDATE_EXTRA_SPACE_PATHS=(/additional/path)

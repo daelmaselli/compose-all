@@ -10,7 +10,7 @@ if [[ ${1:-} == --worker ]]; then
     ( cd "$COMPOSE_BASE_DIR/$servizio" && docker compose "$@" ) 2>&1 | tee "$log_dir/$servizio.log"
     risultato=$?
     printf '%s\n' "$risultato" > "$log_dir/$servizio.status"
-    printf '\nFinished with exit code: %s\nThe pane will remain open until the session closes.\n' "$risultato"
+    printf '\nFinished with exit code: %s\nThe pane remains open until the session closes.\n' "$risultato"
     while :; do sleep 3600; done
 fi
 
@@ -19,7 +19,7 @@ if [[ ${1:-} == --monitor ]]; then
     log_dir=$1 sessione=$2 automatico=$3
     shift 3
     servizi=("$@")
-    printf 'Waiting for the stacks to finish...\nLog: %s\n\n' "$log_dir"
+    printf 'Waiting for stacks to finish...\nLog: %s\n\n' "$log_dir"
     for servizio in "${servizi[@]}"; do
         while [[ ! -f "$log_dir/$servizio.status" ]]; do sleep 1; done
     done
@@ -36,11 +36,11 @@ if [[ ${1:-} == --monitor ]]; then
     done
     printf '%s\n' "$errore" > "$log_dir/risultato"
     echo
-    # During update, proceed automatically to the next phase only
-    # on success. Errors remain visible until Enter is pressed.
+    # Durante update si passa automaticamente alla fase successiva solo
+    # in caso di successo. Gli errori restano visibili fino a Invio.
     if [[ $automatico == true && $errore == 0 ]]; then
-        # Even a very fast phase must wait for the client to attach:
-        # otherwise it could kill the session before attach-session.
+        # Anche una fase molto veloce deve aspettare che il client si colleghi:
+        # altrimenti potrebbe eliminare la sessione prima di attach-session.
         while [[ $(tmux display-message -p -t "=$sessione" '#{session_attached}') == 0 ]]; do
             sleep 1
         done
@@ -59,7 +59,7 @@ mostra_stack_esclusi() {
         return
     fi
     echo
-    echo 'Active Compose stacks not included in the configuration:'
+    echo 'Active Compose stacks not in the selected list:'
     local trovati=false
     while IFS=$'\t' read -r progetto directory; do
         [[ -n $progetto ]] || continue
@@ -69,7 +69,7 @@ mostra_stack_esclusi() {
             percorso=$(cd "$directory" && pwd -P) || percorso=$directory
         fi
         configurato=false
-        for servizio in "${SERVIZI[@]}"; do
+        for servizio in "${SELEZIONATI[@]}"; do
             [[ -n ${COMPOSE_BASE_DIR:-} ]] || continue
             voce=$COMPOSE_BASE_DIR/$servizio
             if [[ -d $voce ]]; then voce=$(cd "$voce" && pwd -P) || continue; fi
@@ -85,25 +85,33 @@ mostra_stack_esclusi() {
         annotazione=''
         base=${COMPOSE_BASE_DIR:-}
         if [[ -n $base && -d $base ]]; then base=$(cd "$base" && pwd -P) || base=''; fi
-        if [[ -n $base && $percorso != "$base"/* ]]; then annotazione=' (outside the base directory)'; fi
+        if [[ -n $base && $percorso != "$base"/* ]]; then annotazione=' (fuori dal percorso base)'; fi
         printf '  %s: %s%s\n' "$progetto" "$directory" "$annotazione"
         trovati=true
     done <<< "$output"
     $trovati || echo '  None.'
 }
 
-# Shared entry point for Compose commands used by update and normal commands.
-# In parallel, all stacks complete the phase;
-# the overall result prevents the next phase if any stack fails.
+# Unico punto di esecuzione dei comandi Compose, condiviso da update e
+# dai comandi normali. In parallelo tutti gli stack completano la fase;
+# il risultato complessivo impedisce di avviare la fase successiva se uno fallisce.
 esegui_compose() {
     local parallel=$1
     shift
-    local servizio log_dir sessione risultato riquadro_monitor riquadro
+    local servizio log_dir sessione risultato riquadro_monitor riquadro obiettivo
+    local -a argomenti
     if ! $parallel; then
         for servizio in "${ORDINATI[@]}"; do
             echo "==> $servizio"
-            if ! (cd "$COMPOSE_BASE_DIR/$servizio" && docker compose "$@"); then
-                echo "Error on $servizio: execution stopped." >&2
+            argomenti=("$@")
+            if [[ ${fase_update:-} == build && ${build_selettiva:-false} == true ]]; then
+                while IFS= read -r obiettivo; do argomenti+=("$obiettivo"); done < "$log_update/build-$servizio.targets"
+            fi
+            if (cd "$COMPOSE_BASE_DIR/$servizio" && docker compose "${argomenti[@]}"); then
+                [[ -z ${fase_update:-} ]] || printf 'ok\n' > "$log_update/$fase_update-$servizio.status"
+            else
+                [[ -z ${fase_update:-} ]] || printf 'errore\n' > "$log_update/$fase_update-$servizio.status"
+                echo "Error on $servizio: execution interrupted." >&2
                 return 1
             fi
         done
@@ -115,13 +123,17 @@ esegui_compose() {
     sessione="compose-multiplo-$$"
     export COMPOSE_BASE_DIR
     riquadro_monitor=$(tmux new-session -d -P -F '#{pane_id}' -s "$sessione" bash "$script" --monitor "$log_dir" "$sessione" "$chiusura_automatica" "${ORDINATI[@]}") || return 1
-    # Borders and titles apply only to this window. The IDs returned by tmux
-    # identify the panes even if the selected pane changes.
+    # I bordi e i titoli valgono solo per questa finestra. Gli ID restituiti
+    # da tmux identificano i riquadri anche se cambia quello selezionato.
     tmux set-option -w -t "$riquadro_monitor" pane-border-status top
     tmux set-option -w -t "$riquadro_monitor" pane-border-format ' #{pane_title} '
     tmux select-pane -t "$riquadro_monitor" -T 'Monitor'
     for servizio in "${ORDINATI[@]}"; do
-        if ! riquadro=$(tmux split-window -P -F '#{pane_id}' -t "=$sessione":0 bash "$script" --worker "$log_dir" "$servizio" "$config" "$@"); then
+        argomenti=("$@")
+        if [[ ${fase_update:-} == build && ${build_selettiva:-false} == true ]]; then
+            while IFS= read -r obiettivo; do argomenti+=("$obiettivo"); done < "$log_update/build-$servizio.targets"
+        fi
+        if ! riquadro=$(tmux split-window -P -F '#{pane_id}' -t "=$sessione":0 bash "$script" --worker "$log_dir" "$servizio" "$config" "${argomenti[@]}"); then
             echo "Error creating the pane for $servizio." >&2
             tmux kill-session -t "=$sessione"
             return 1
@@ -132,6 +144,19 @@ esegui_compose() {
     tmux select-pane -t "$riquadro_monitor"
     echo "Logs saved in: $log_dir"
     tmux attach-session -t "=$sessione"
+    if [[ -n ${fase_update:-} ]]; then
+        for servizio in "${ORDINATI[@]}"; do
+            if [[ -f $log_dir/$servizio.status ]]; then
+                read -r risultato < "$log_dir/$servizio.status"
+                if [[ $risultato == 0 ]]; then
+                    printf 'ok\n' > "$log_update/$fase_update-$servizio.status"
+                else
+                    printf 'errore\n' > "$log_update/$fase_update-$servizio.status"
+                fi
+                cp "$log_dir/$servizio.log" "$log_update/$fase_update-$servizio.log"
+            fi
+        done
+    fi
     if [[ -f $log_dir/risultato ]]; then
         read -r risultato < "$log_dir/risultato"
         return "$risultato"
@@ -140,7 +165,236 @@ esegui_compose() {
     return 1
 }
 
-# Include stopped containers: docker ps alone would hide errors.
+# Registra gli ID locali delle immagini e dei container per ogni servizio.
+# I nomi delle immagini sono ricavati dalla configurazione Compose risolta.
+rileva_immagini() {
+    local fase=$1 servizio nome immagine _ id ids container
+    for servizio in "${ORDINATI[@]}"; do
+        while IFS=$'\t' read -r nome immagine _; do
+            [[ -n $nome && -n $immagine ]] || continue
+            id=$(docker image inspect --format '{{.Id}}' "$immagine" 2>/dev/null) || id='assente'
+            printf '%s\t%s\n' "$nome" "$id" >> "$log_update/$fase-$servizio.images"
+            if [[ $fase == prima || $fase == dopo ]]; then
+                ids=$(cd "$COMPOSE_BASE_DIR/$servizio" && docker compose ps --all --quiet "$nome") || return 1
+                for container in $ids; do
+                    id=$(docker inspect --format '{{.Image}}' "$container") || { echo "Error reading image of container $container." >&2; return 1; }
+                    printf '%s\t%s\t%s\n' "$nome" "$container" "$id" >> "$log_update/$fase-$servizio.containers"
+                done
+            fi
+        done < "$log_update/$servizio.services"
+    done
+}
+
+# Il riepilogo è prodotto soltanto dopo tutte le fasi, compreso il prune.
+riepilogo_update() {
+    local risultato=$1 codice
+    [[ -n ${log_update:-} && -d $log_update ]] || return 0
+    python3 - "$log_update" "$risultato" "${fase_update:-verifica}" "$solo_pull" "${ORDINATI[@]}" > "$log_update/riepilogo.txt" <<'PYRIEPILOGO'
+import collections
+import pathlib
+import sys
+
+base = pathlib.Path(sys.argv[1])
+failed = int(sys.argv[2]) != 0
+phase = sys.argv[3]
+solo_pull = sys.argv[4] == 'true'
+stacks = sys.argv[5:]
+
+def rows(path):
+    try:
+        return [line.split('\t') for line in path.read_text().splitlines() if line]
+    except FileNotFoundError:
+        return []
+
+def images(phase, stack):
+    return {row[0]: row[1] for row in rows(base / (phase + '-' + stack + '.images')) if len(row) >= 2}
+
+def containers(phase, stack):
+    result = collections.defaultdict(list)
+    for row in rows(base / (phase + '-' + stack + '.containers')):
+        if len(row) >= 3:
+            result[row[0]].append((row[1], row[2]))
+    return result
+
+entries = []
+unchanged = 0
+for stack in stacks:
+    before_ids, pull_ids, build_ids = (images(p, stack) for p in ('prima', 'pull', 'build'))
+    before, after = containers('prima', stack), containers('dopo', stack)
+    fallback = {row[0]: row[1] for row in rows(base / ('build-' + stack + '.fallback')) if len(row) >= 2}
+    def status(phase):
+        path = base / (phase + '-' + stack + '.status')
+        return path.read_text().strip() if path.exists() else ''
+    pull_status, build_status = status('pull'), status('build')
+    targets_path = base / ('build-' + stack + '.targets')
+    targets = set(targets_path.read_text().splitlines()) if targets_path.exists() else None
+    after_available = (base / ('dopo-' + stack + '.containers')).exists()
+    for row in rows(base / (stack + '.services')):
+        if len(row) < 4:
+            continue
+        name, image, buildable, pullable = row[:4]
+        old, new = before[name], after[name]
+        old_container_ids = {item[0] for item in old}
+        new_container_ids = {item[0] for item in new}
+        old_images = {item[1] for item in old}
+        new_images = {item[1] for item in new}
+        pull_comparable = name in before_ids and name in pull_ids and pull_ids[name] != 'assente'
+        build_comparable = name in pull_ids and name in build_ids and build_ids[name] != 'assente'
+        pull_changed = pull_comparable and before_ids[name] != pull_ids[name]
+        build_changed = build_comparable and pull_ids[name] != build_ids[name]
+        container_changed = after_available and old_container_ids != new_container_ids
+        if not (container_changed or pull_changed or build_changed or name in fallback):
+            if after_available and old_container_ids == new_container_ids:
+                unchanged += 1
+            continue
+
+        details = []
+        if pullable == 'si' and pull_status:
+            details.append('Pull: ' + ('completed' if pull_status == 'ok' else 'not completed'))
+            if pull_comparable:
+                details.append('Image ID after pull: ' + ('changed' if pull_changed else 'unchanged'))
+        if not solo_pull and buildable == 'si':
+            if targets is not None and name not in targets and build_status in ('ok', 'saltata'):
+                details.append('Build: skipped (base image unchanged)')
+            elif build_status in ('ok', 'errore'):
+                details.append('Build: ' + ('completed' if build_status == 'ok' else 'not completed'))
+            elif name in fallback:
+                details.append('Build: planned')
+            if build_comparable and build_status == 'ok' and (targets is None or name in targets):
+                details.append('Image ID after build: ' + ('changed' if build_changed else 'unchanged'))
+            if name in fallback:
+                details.append('Build reason: ' + fallback[name])
+        if not after_available:
+            details.append('Container: not checked')
+        elif not container_changed:
+            details.append('Container: unchanged')
+        elif not old:
+            details.append('Container: created')
+        elif not new:
+            details.append('Container: removed')
+        elif not old_container_ids & new_container_ids:
+            details.append('Container: recreated')
+        else:
+            details.append('Container: replicas changed')
+        if container_changed and old_images and new_images:
+            details.append('Image used by container: ' + ('unchanged' if old_images == new_images else 'changed'))
+        entries.append((stack, name, details))
+
+if not failed and not entries:
+    sys.exit(0)
+if failed:
+    print('ERROR: update interrupted during phase ' + phase + '.')
+    if phase == 'spazio_disco':
+        for row in rows(base / 'spazio.log'):
+            if row and row[0].startswith('Error:'):
+                print('  ' + row[0])
+    for stack in stacks:
+        path = base / (phase + '-' + stack + '.status')
+        if path.exists() and path.read_text().strip() == 'errore':
+            print('  Stack ' + stack + ': error.')
+else:
+    print('Update completed without errors.')
+for stack, name, details in entries:
+    print('\n' + stack + ' / ' + name)
+    for detail in details:
+        print('  ' + detail)
+if unchanged:
+    print('\nOther services: ' + str(unchanged) + ' unchanged.')
+print()
+print('Detailed logs: ' + str(base.parent if base.parent.name.startswith('compose-all.') else base))
+sys.exit(3)
+PYRIEPILOGO
+    codice=$?
+    if (( codice == 3 )); then
+        if $quiet; then
+            cat "$log_update/riepilogo.txt" >&3
+            conserva_log=true
+        else
+            cat "$log_update/riepilogo.txt"
+        fi
+    elif (( codice != 0 )); then
+        echo 'Error: unable to generate summary.' >&2
+        return 1
+    fi
+}
+
+# Controlla lo spazio effettivamente disponibile sui filesystem locali Docker.
+verifica_spazio_update() {
+    local minimo_gib=${COMPOSE_UPDATE_MIN_FREE_GIB-5}
+    local minimo_percento=${COMPOSE_UPDATE_MIN_FREE_PERCENT-10}
+    local containerd_root=${COMPOSE_UPDATE_CONTAINERD_ROOT-/var/lib/containerd}
+    local dichiarazione
+    local -a percorsi_extra=()
+    if dichiarazione=$(declare -p COMPOSE_UPDATE_EXTRA_SPACE_PATHS 2>/dev/null); then
+        if [[ $dichiarazione != 'declare -a '* ]]; then
+            echo 'Error: COMPOSE_UPDATE_EXTRA_SPACE_PATHS must be a Bash array.' >&2
+            return 1
+        fi
+        percorsi_extra=("${COMPOSE_UPDATE_EXTRA_SPACE_PATHS[@]}")
+    fi
+    python3 - "$minimo_gib" "$minimo_percento" "$containerd_root" "${percorsi_extra[@]}" <<'PYSPAZIO'
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+try:
+    gib_text, percent_text, containerd_root, *extra = sys.argv[1:]
+    if not gib_text.isascii() or not gib_text.isdigit() or not percent_text.isascii() or not percent_text.isdigit():
+        raise ValueError('thresholds must be non-negative integers')
+    minimum_gib, minimum_percent = int(gib_text), int(percent_text)
+    if minimum_percent > 100:
+        raise ValueError('COMPOSE_UPDATE_MIN_FREE_PERCENT must be between 0 and 100')
+    context_name = os.environ.get('DOCKER_CONTEXT')
+    host = os.environ.get('DOCKER_HOST') if not context_name else None
+    if not host:
+        command = ['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']
+        if context_name:
+            command.append(context_name)
+        context = subprocess.run(command, text=True, capture_output=True, check=True)
+        host = context.stdout.strip()
+    if not host.startswith('unix://'):
+        raise ValueError('disk space check requires a local Docker daemon (Unix socket)')
+    result = subprocess.run(['docker', 'info', '--format', '{{json .}}'], text=True, capture_output=True, check=True)
+    info = json.loads(result.stdout)
+    docker_root = info.get('DockerRootDir')
+    if not docker_root or not os.path.isabs(docker_root):
+        raise ValueError('Docker data directory is unavailable or not absolute')
+    paths = [docker_root]
+    status = info.get('DriverStatus') or []
+    snapshotter = any(isinstance(row, list) and len(row) >= 2 and row[0] == 'driver-type'
+                      and row[1] == 'io.containerd.snapshotter.v1' for row in status)
+    if snapshotter:
+        if not containerd_root or not os.path.isabs(containerd_root):
+            raise ValueError('COMPOSE_UPDATE_CONTAINERD_ROOT must be an absolute path')
+        paths.append(containerd_root)
+    paths.extend(extra)
+    failed = False
+    for path in paths:
+        if not path or not os.path.isabs(path):
+            raise ValueError('path to check is not absolute: ' + repr(path))
+        resolved = pathlib.Path(path).resolve(strict=True)
+        stat = os.statvfs(resolved)
+        if stat.f_blocks <= 0 or stat.f_frsize <= 0:
+            raise ValueError('filesystem information unavailable for ' + str(resolved))
+        free = stat.f_bavail * stat.f_frsize
+        total = stat.f_blocks * stat.f_frsize
+        percent = free * 100 / total
+        if free < minimum_gib * 1024**3 or free * 100 < minimum_percent * total:
+            print(f'Error: insufficient space on {resolved}: {free / 1024**3:.2f} GiB free '
+                  f'({percent:.1f}%), richiesti almeno {minimum_gib} GiB e {minimum_percent}%.', file=sys.stderr)
+            failed = True
+    if failed:
+        sys.exit(1)
+except (OSError, ValueError, TypeError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
+    detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
+    print('Error: unable to check disk space: ' + detail, file=sys.stderr)
+    sys.exit(1)
+PYSPAZIO
+}
+
+# Include i container fermi: limitarsi a docker ps nasconderebbe gli errori.
 container_stack() {
     (cd "$COMPOSE_BASE_DIR/$1" && docker compose ps --all --quiet)
 }
@@ -149,31 +403,31 @@ verifica_container() {
     local riferimento=$1
     local servizio ids id dati nome stato codice riavvii salute iniziali
     for servizio in "${ORDINATI[@]}"; do
-        ids=$(container_stack "$servizio") || return 1
+        ids=$(container_stack "$servizio") || { echo "Error reading containers for $servizio." >&2; return 1; }
         if [[ -z $ids ]]; then
             echo "Error: no containers found for $servizio." >&2
             return 1
         fi
         for id in $ids; do
-            dati=$(docker inspect --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id") || return 1
+            dati=$(docker inspect --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id") || { echo "Error reading container $id of $servizio." >&2; return 1; }
             read -r nome stato codice riavvii salute <<< "$dati"
             iniziali=$(awk -v id="$id" '$1 == id { print $2; exit }' "$riferimento") || return 1
-            # A recreated container has a new ID: its counter starts at zero.
+            # Un container ricreato ha un nuovo ID: il suo contatore parte da zero.
             iniziali=${iniziali:-0}
             if (( riavvii > iniziali )); then
-                echo "Error: $servizio $nome has restarted again." >&2
+                echo "Error: $servizio $nome has restarted." >&2
                 return 1
             fi
             case $stato in
                 running)
                     if [[ $salute != none && $salute != healthy ]]; then
-                        echo "Error: $servizio $nome has health status $salute." >&2
+                        echo "Error: $servizio $nome has health $salute." >&2
                         return 1
                     fi
                     ;;
                 exited)
-                    # Allow temporary tasks that completed successfully,
-                    # such as migrations or initialization tasks defined by the stack.
+                    # Consente attività temporanee concluse correttamente,
+                    # come migrazioni o inizializzazioni previste dallo stack.
                     if (( codice != 0 )); then
                         echo "Error: $servizio $nome exited with code $codice." >&2
                         return 1
@@ -189,8 +443,8 @@ verifica_container() {
     done
 }
 
-# The subshell limits traps to this phase. On exit, including error or Ctrl-C,
-# stop only the log clients and tail; containers are not stopped.
+# La subshell limita i trap a questa fase. Uscendo, anche per errore o Ctrl-C,
+# termina soltanto i client dei log e tail: i container non vengono fermati.
 osserva_container() (
     local riferimento=$1 log_update=$2 da=$3
     local servizio i pid inizio rimanenti pausa
@@ -204,7 +458,7 @@ osserva_container() (
         if [[ -n $pid_tail ]]; then
             kill "$pid_tail" 2>/dev/null || :
         fi
-        # Reap terminated processes without leaving clients in the background.
+        # Raccoglie i processi terminati senza lasciare client in background.
         for pid in "${pid_logs[@]}"; do
             wait "$pid" 2>/dev/null || :
         done
@@ -222,26 +476,31 @@ osserva_container() (
         : > "${file_logs[i]}" || return 1
         (
             cd "$COMPOSE_BASE_DIR/$servizio" || exit 1
-            # exec allows the Docker client to be stopped directly.
-            # Keep Compose prefixes to identify individual containers.
+            # exec permette di terminare direttamente il client Docker.
+            # Mantiene i prefissi Compose per riconoscere i singoli container.
             exec docker compose logs --follow --no-color --timestamps --since "$da"
         ) > "${file_logs[i]}" 2>&1 &
         pid_logs[i]=$!
     done
 
-    # tail distinguishes stacks using their file headers.
-    # Logs remain available after display ends.
+    # tail distingue gli stack con le intestazioni dei rispettivi file.
+    # I log restano disponibili anche dopo la fine della visualizzazione.
     tail -n +1 -f "${file_logs[@]}" &
     pid_tail=$!
-    echo "==> Watching containers for at least $COMPOSE_UPDATE_WATCH_SECONDS seconds"
+    echo "==> Observing containers for at least $COMPOSE_UPDATE_WATCH_SECONDS seconds"
     inizio=$SECONDS
     while :; do
-        # A log reading error also prevents cleanup.
-        # A follower may exit successfully for one-shot stacks.
+        # Anche un errore nella lettura dei log impedisce la pulizia.
+        # Un follower può invece terminare correttamente per stack one-shot.
         for pid in "${pid_logs[@]}"; do
             if ! kill -0 "$pid" 2>/dev/null; then
                 if ! wait "$pid"; then
-                    echo 'Error reading Compose logs.' >&2
+                    for i in "${!pid_logs[@]}"; do
+                        if [[ ${pid_logs[i]} == "$pid" ]]; then
+                            echo "Error reading Compose logs for ${ORDINATI[i]}." >&2
+                            break
+                        fi
+                    done
                     return 1
                 fi
             fi
@@ -254,103 +513,241 @@ osserva_container() (
         rimanenti=$((COMPOSE_UPDATE_WATCH_SECONDS - (SECONDS - inizio)))
         (( rimanenti <= 0 )) && break
         pausa=5
-        # Avoid rounding the configured duration up to a multiple of 5.
+        # Evita di arrotondare la durata configurata al multiplo di 5 superiore.
         (( rimanenti < pausa )) && pausa=$rimanenti
         sleep "$pausa" || return 1
     done
 )
 
 aggiorna_stack() {
-    local servizio ids id log_update riferimento da
-    # The default also applies to existing configuration files.
+    local servizio ids id riferimento da operazione parallel_update=true build_selettiva=false
+    local stato_compose_dir=${COMPOSE_UPDATE_STATE_DIR:-$HOME/.docker-tools/compose-all-state}
+    local -a ordinati_originali=() ordinati_build=() ordinati_avvio=() tutti_stack=() comando_prune=()
+    # Il valore predefinito vale anche per i .conf già esistenti sui nodi.
     COMPOSE_UPDATE_WATCH_SECONDS=${COMPOSE_UPDATE_WATCH_SECONDS-10}
     if [[ ! $COMPOSE_UPDATE_WATCH_SECONDS =~ ^[1-9][0-9]*$ ]]; then
         echo 'Error: COMPOSE_UPDATE_WATCH_SECONDS must be a positive integer.' >&2
         return 1
     fi
-    # Check prerequisites before downloading or modifying stacks.
-    command -v tmux >/dev/null || { echo 'Error: tmux is not installed.' >&2; return 1; }
-    [[ -t 0 && -t 1 ]] || { echo 'Error: update requires a terminal.' >&2; return 1; }
+    # Verifica i prerequisiti prima di scaricare o modificare gli stack.
+    if ! $quiet; then
+        command -v tmux >/dev/null || { echo 'Error: tmux is not installed.' >&2; return 1; }
+        [[ -t 0 && -t 1 ]] || { echo 'Error: update requires a terminal.' >&2; return 1; }
+    fi
+    command -v python3 >/dev/null || { echo 'Error: python3 is required for the summary.' >&2; return 1; }
+    echo '==> Checking Compose configuration'
     for servizio in "${ORDINATI[@]}"; do
-        (cd "$COMPOSE_BASE_DIR/$servizio" && docker compose config --quiet) || return 1
+        (cd "$COMPOSE_BASE_DIR/$servizio" && docker compose config --quiet) || { echo "Error: checking configuration for $servizio." >&2; return 1; }
     done
-    log_update=$(mktemp -d "${TMPDIR:-/tmp}/compose-update.XXXXXX") || return 1
+    log_update=$(mktemp -d "${quiet_dir:-${TMPDIR:-/tmp}}/compose-update.XXXXXX") || return 1
     echo "Update logs: $log_update"
+    fase_update=spazio_disco
+    echo '==> Checking disk space'
+    verifica_spazio_update 2>&1 | tee "$log_update/spazio.log" || return 1
+    fase_update=controllo_iniziale
+    echo '==> Checking initial stack state'
+    "$script_dir/compose-all-check-state" initial "$COMPOSE_BASE_DIR" "$log_update" "$stato_compose_dir" "${ORDINATI[@]}" || return 1
+    for servizio in "${ORDINATI[@]}"; do
+        (cd "$COMPOSE_BASE_DIR/$servizio" && docker compose config --format json) > "$log_update/$servizio.config.json" || return 1
+        python3 -c 'import json,sys
+c=json.load(open(sys.argv[1])); project=c["name"]
+open(sys.argv[2], "w").write(project + "\n")
+for name, service in c["services"].items():
+ print(name, service.get("image") or project + "-" + name, "si" if "build" in service else "no", "si" if "image" in service else "no", sep="\t")' "$log_update/$servizio.config.json" "$log_update/$servizio.project" > "$log_update/$servizio.services" || return 1
+        rm -f "$log_update/$servizio.config.json"
+        : > "$log_update/prima-$servizio.containers"
+    done
+    rileva_immagini prima || return 1
     riferimento=$log_update/riavvii-prima.txt
     : > "$riferimento" || return 1
 
-    # Preserve previous counters: old restarts must not block the update,
-    # while new restarts are detected even after recovery.
+    # Conserva i contatori precedenti: vecchi riavvii non devono bloccare
+    # l'aggiornamento, mentre i nuovi vengono rilevati anche dopo il recupero.
+    echo '==> Recording initial restart counts'
     for servizio in "${ORDINATI[@]}"; do
-        ids=$(container_stack "$servizio") || return 1
+        ids=$(container_stack "$servizio") || { echo "Error reading containers for $servizio." >&2; return 1; }
         for id in $ids; do
-            docker inspect --format '{{.Id}} {{.RestartCount}}' "$id" >> "$riferimento" || return 1
+            docker inspect --format '{{.Id}} {{.RestartCount}}' "$id" >> "$riferimento" || { echo "Error reading container $id of $servizio." >&2; return 1; }
         done
     done
 
     chiusura_automatica=true
-    echo '==> Parallel pull'
-    esegui_compose true pull || return 1
-    echo '==> Parallel build'
-    esegui_compose true build --pull || return 1
-    # Include stack startup in the logs, not just the watch phase.
-    da=$(date -u +'%Y-%m-%dT%H:%M:%SZ') || return 1
-    echo '==> Starting in order'
-    # pipefail preserves Compose errors while tee saves the log.
-    esegui_compose false up -d --wait 2>&1 | tee "$log_update/up.log" || return 1
+    if $quiet; then parallel_update=false; fi
+    echo '==> Pull'
+    fase_update=pull
+    if ! esegui_compose "$parallel_update" pull; then rileva_immagini pull; return 1; fi
+    rileva_immagini pull || return 1
+    if ! $solo_pull; then
+        fase_update=verifica_basi
+        if ! $force_build; then
+            echo '==> Checking base images'
+            "$script_dir/compose-all-check-build" "$log_update" "${ORDINATI[@]}" || return 1
+            build_selettiva=true
+            ordinati_originali=("${ORDINATI[@]}")
+            for servizio in "${ORDINATI[@]}"; do
+                if [[ -s $log_update/build-$servizio.targets ]]; then
+                    ordinati_build+=("$servizio")
+                else
+                    printf 'saltata\n' > "$log_update/build-$servizio.status"
+                fi
+            done
+            ORDINATI=("${ordinati_build[@]}")
+        fi
+        fase_update=build
+        if ((${#ORDINATI[@]})); then
+            echo '==> Build'
+            if ! esegui_compose "$parallel_update" build --pull; then
+                if $build_selettiva; then ORDINATI=("${ordinati_originali[@]}"); fi
+                rileva_immagini build
+                return 1
+            fi
+        fi
+        if $build_selettiva; then ORDINATI=("${ordinati_originali[@]}"); fi
+        rileva_immagini build || return 1
+    fi
+    # La scelta viene ripetuta dopo pull e build: stato, hash Compose e
+    # immagini devono ancora coincidere per poter saltare l'avvio.
+    echo '==> Selecting stacks to start'
+    fase_update=selezione_avvio
+    "$script_dir/compose-all-check-state" select "$COMPOSE_BASE_DIR" "$log_update" "$stato_compose_dir" "${ORDINATI[@]}" > "$log_update/avvio.targets" || return 1
+    while IFS= read -r servizio; do
+        [[ -n $servizio ]] && ordinati_avvio+=("$servizio")
+    done < "$log_update/avvio.targets"
+    tutti_stack=("${ORDINATI[@]}")
+    if ((${#ordinati_avvio[@]})); then
+        # Includi nei log anche l'avvio, non soltanto la fase di watch.
+        da=$(date -u +'%Y-%m-%dT%H:%M:%SZ') || return 1
+        echo '==> Starting in order'
+        fase_update=avvio
+        ORDINATI=("${ordinati_avvio[@]}")
+        local -a opzioni_avvio=(-d --wait --no-build --pull never)
+        if ! esegui_compose false up "${opzioni_avvio[@]}" 2>&1 | tee "$log_update/up.log"; then
+            ORDINATI=("${tutti_stack[@]}")
+            rileva_immagini dopo
+            return 1
+        fi
+        ORDINATI=("${tutti_stack[@]}")
+    else
+        echo '==> No stack requires startup'
+    fi
+    for servizio in "${ORDINATI[@]}"; do : > "$log_update/dopo-$servizio.containers"; done
+    rileva_immagini dopo || return 1
 
-    osserva_container "$riferimento" "$log_update" "$da" || return 1
+    if ((${#ordinati_avvio[@]})); then
+        echo '==> Observation'
+        fase_update=osservazione
+        ORDINATI=("${ordinati_avvio[@]}")
+        if ! osserva_container "$riferimento" "$log_update" "$da"; then
+            ORDINATI=("${tutti_stack[@]}")
+            return 1
+        fi
+        ORDINATI=("${tutti_stack[@]}")
+        fase_update=registrazione_configurazione
+        "$script_dir/compose-all-check-state" record "$COMPOSE_BASE_DIR" "$log_update" "$stato_compose_dir" "${ordinati_avvio[@]}" || return 1
+    fi
 
-    # Node-wide cleanup is allowed only if all phases succeed.
-    echo '==> docker system prune -af'
-    docker system prune -af 2>&1 | tee "$log_update/prune.log" || return 1
+    # Conserva i container Compose fermi, inclusi quelli one-shot completati.
+    # Le altre pulizie rimangono globali sul nodo.
+    echo '==> Docker cleanup'
+    fase_update=pulizia
+    : > "$log_update/prune.log" || return 1
+    for operazione in container network image builder; do
+        case $operazione in
+            container) comando_prune=(container prune -f --filter 'label!=com.docker.compose.project') ;;
+            network) comando_prune=(network prune -f) ;;
+            image) comando_prune=(image prune -af) ;;
+            builder) comando_prune=(builder prune -af) ;;
+        esac
+        printf '==> docker %s\n' "${comando_prune[*]}" | tee -a "$log_update/prune.log"
+        docker "${comando_prune[@]}" 2>&1 | tee -a "$log_update/prune.log" || return 1
+    done
     echo 'Update completed.'
 }
 
+reverse=false parallel=false quiet=false solo_pull=false force_build=false conserva_log=false lista=SERVIZI
+while [[ ${1:-} == -r || ${1:-} == -p || ${1:-} == -l || ${1:-} == -q ]]; do
+    case $1 in
+        -r) reverse=true ;;
+        -p) parallel=true ;;
+        -q) quiet=true ;;
+        -l)
+            if (($# < 2)) || [[ ! $2 =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]]; then
+                echo 'Error: -l requires a valid list name.' >&2
+                exit 1
+            fi
+            lista=SERVIZI_$2
+            shift
+            ;;
+    esac
+    shift
+done
+if $quiet && $parallel; then
+    echo 'Error: -q e -p are incompatible.' >&2
+    exit 1
+fi
+if $quiet; then
+    quiet_dir=$(mktemp -d "${TMPDIR:-/tmp}/compose-all.XXXXXX") || { echo 'Error: unable to create log directory.' >&2; exit 1; }
+    exec 3>&2
+    if ! exec > "$quiet_dir/compose-all.log" 2>&1; then
+        echo "Error: unable to open log in $quiet_dir." >&3
+        exit 1
+    fi
+    trap 'risultato=$?; if (( risultato == 0 )); then if ! $conserva_log; then rm -rf -- "$quiet_dir"; fi; else printf "compose-all: error (code %s).\n" "$risultato" >&3; grep "^==> " "$quiet_dir/compose-all.log" | tail -n 2 >&3; grep "Error" "$quiet_dir/compose-all.log" | tail -n 5 >&3; printf "Last log lines:\n" >&3; tail -n 10 "$quiet_dir/compose-all.log" >&3; printf "Full logs: %s\n" "$quiet_dir" >&3; fi' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+fi
 config=$HOME/.docker-tools/compose-all.conf
 if [[ ! -r $config ]]; then
     if [[ ! -e $config ]]; then
-        printf 'Error: configuration missing: %s\nCreate the file from the sample and customize it:\n  cp %q %q\n' "$config" "$HOME/.docker-tools/compose-all.conf.sample" "$config" >&2
+        printf 'Error: configuration missing: %s\nCreate the file from the sample and customize it:\n  cp "$HOME/.docker-tools/compose-all.conf.sample" %s\n' "$config" "$config" >&2
     else
         echo "Error: configuration is not readable: $config" >&2
     fi
     exit 1
 fi
 source "$config"
-if [[ -z ${COMPOSE_BASE_DIR:-} || ${#SERVIZI[@]} -eq 0 ]]; then
-    printf 'Error: configure COMPOSE_BASE_DIR and at least one stack in %s\nSample configuration: %s\n' "$config" "$HOME/.docker-tools/compose-all.conf.sample" >&2
-    mostra_stack_esclusi
+if (($# == 0)); then
+    echo "Usage: $0 [-l NOME] [-q] [-r] [-p] command [arguments...] or $0 [-l NOME] [-q] update" >&2
     exit 1
 fi
-reverse=false parallel=false
-while [[ ${1:-} == -r || ${1:-} == -p ]]; do
-    case $1 in -r) reverse=true ;; -p) parallel=true ;; esac
-    shift
-done
-if (($# == 0)); then
-    echo "Usage: $0 [-r] [-p] command [arguments...] or $0 update" >&2
+SELEZIONATI=()
+if dichiarazione=$(declare -p "$lista" 2>/dev/null) && [[ $dichiarazione == 'declare -a '* ]]; then
+    # Il nome è limitato a identificatori Bash, quindi non può contenere codice.
+    eval 'SELEZIONATI=("${'"$lista"'[@]}")'
+fi
+if [[ -z ${COMPOSE_BASE_DIR:-} || ${#SELEZIONATI[@]} -eq 0 ]]; then
+    printf 'Error: configure COMPOSE_BASE_DIR and at least one stack in list %s in %s\n' "$lista" "$config" >&2
+    mostra_stack_esclusi
     exit 1
 fi
 ORDINATI=()
 if $reverse; then
-    for ((i=${#SERVIZI[@]}-1; i>=0; i--)); do ORDINATI+=("${SERVIZI[i]}"); done
+    for ((i=${#SELEZIONATI[@]}-1; i>=0; i--)); do ORDINATI+=("${SELEZIONATI[i]}"); done
 else
-    ORDINATI=("${SERVIZI[@]}")
+    ORDINATI=("${SELEZIONATI[@]}")
 fi
-# update has its own order: parallel pull/build, sequential startup.
-# Reject ambiguous options rather than silently ignoring them.
-script=$(cd "$(dirname "$0")" && pwd)/$(basename "$0") || exit 1
+# update ha un ordine proprio: pull/build paralleli, avvio sequenziale.
+# Rifiuta opzioni ambigue anziché ignorarle silenziosamente.
+script_dir=$(cd "$(dirname "$0")" && pwd) || exit 1
+script=$script_dir/$(basename "$0")
 chiusura_automatica=false
 set -o pipefail
 if [[ $1 == update ]]; then
-    if (($# != 1)) || $reverse || $parallel; then
-        echo "Usage: $0 update (without -r, -p or other arguments)" >&2
+    if [[ ${2:-} == --pull-only ]] && (($# == 2)); then solo_pull=true
+    elif [[ ${2:-} == --force-build ]] && (($# == 2)); then force_build=true
+    elif (($# != 1)); then
+        echo "Usage: $0 [-l NOME] [-q] update [--pull-only | --force-build]" >&2
+        exit 1
+    fi
+    if $reverse || $parallel; then
+        echo 'Error: update does not accept -r or -p.' >&2
         exit 1
     fi
     aggiorna_stack
     risultato=$?
+    riepilogo_update "$risultato" || risultato=1
     if (( risultato != 0 )); then
-        echo 'Update interrupted. No automatic rollback; subsequent phases were not run.' >&2
+        echo 'Update interrupted. No automatic rollback; later phases were not run.' >&2
     fi
 else
     esegui_compose "$parallel" "$@"
