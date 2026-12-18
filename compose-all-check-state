@@ -3,6 +3,7 @@
 import collections
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -14,7 +15,9 @@ class CheckError(Exception):
 
 
 def docker(directory, *args):
-    result = subprocess.run(['docker', *args], cwd=directory, text=True, capture_output=True)
+    env = os.environ.copy()
+    env['PWD'] = str(directory.resolve())
+    result = subprocess.run(['docker', *args], cwd=directory, env=env, text=True, capture_output=True)
     if result.returncode:
         raise CheckError(result.stderr.strip() or 'Docker command failed')
     return result.stdout

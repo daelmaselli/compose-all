@@ -73,7 +73,7 @@ At the end, an indicative list shows Compose projects with active containers who
 
 ### Update
 
-`update` checks configurations, available disk space and initial stack health, pulls images, selectively builds services whose base images changed, then starts only stacks requiring changes, in order. It observes started containers and logs for at least `COMPOSE_UPDATE_WATCH_SECONDS` seconds. It stops on errors or unacceptable states; no automatic rollback is performed.
+`update` checks configurations, available disk space and initial stack health, pulls images, selectively builds services whose base images changed, then starts only stacks requiring changes, in order. It observes started containers and logs for at least `COMPOSE_UPDATE_WATCH_SECONDS` seconds. It stops on errors or unacceptable states; no automatic rollback is performed. Compose checks use the stack directory as both their working directory and `PWD`.
 
 `update --pull-only` skips builds. `update --force-build` rebuilds all buildable services without checking base images; use it for Dockerfile or remote package changes when the base image is unchanged. Normal selective builds require Buildx and registry access. Missing or unverifiable provenance triggers a build; other verification failures interrupt the update. A multi-platform index digest can change even when the local platform image does not.
 
