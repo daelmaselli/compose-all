@@ -11,6 +11,24 @@ A Python command-line tool for running Docker Compose commands across multiple s
 
 ## Installation
 
+### Upgrade a legacy root installation
+
+For the former Bash/Python installation in `/root/bin`, run as root after reviewing the script:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/daelmaselli/compose-all/main/upgrade-legacy.sh | sh
+```
+
+The script requires Python 3.11 or later, curl and tar. It downloads the new command from a fixed commit, converts `/root/.docker-tools/compose-all.conf` and removes the two legacy helper scripts. It supports literal Bash assignments and arrays; configuration containing expansions, commands or other unsupported syntax must be converted manually. The configuration is never executed. Aliases, the sample configuration and state files are untouched.
+
+Before changing the installation, it saves the three executables and original configuration in `/root/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz`. To restore them, use the backup path printed by the script:
+
+```sh
+tar -xzf /root/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz -C /root
+```
+
+### New installation
+
 From a checkout of the desired version:
 
 ```bash
