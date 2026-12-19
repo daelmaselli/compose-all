@@ -4,7 +4,7 @@ Propose focused changes, document their effects on behavior, and verify the affe
 
 ## Code style
 
-The distributed command is a single Python file and should remain dependency-free beyond the Python standard library. The sample configuration is TOML, even though its filename ends in `.conf`.
+The distributed command is a single Python file and should remain dependency-free beyond the Python standard library. The sample configuration is INI, even though its filename ends in `.conf`.
 
 Write readable Python in English. Use conventional indentation, spaces around operators and after delimiters, and blank lines to separate setup, validation, loops and distinct operations. Keep long functions divided into logical sections. Give each function a concise docstring and add comments where constraints, workarounds, edge cases or non-obvious decisions need explanation.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import json
 import os
@@ -14,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 
 CONFIG = (
     pathlib.Path(os.environ.get("HOME", str(pathlib.Path.home())))
@@ -22,6 +22,7 @@ CONFIG = (
 )
 LOG_ROOT = CONFIG.parent / "compose-all-logs"
 SCRIPT = pathlib.Path(__file__).resolve()
+CONFIG_FORMAT_VERSION = 2
 
 
 class ComposeError(RuntimeError):
@@ -106,52 +107,78 @@ def close_tmux_session(session):
 
 
 def read_config():
-    """Load TOML settings and validate the stack lists."""
+    """Load INI settings and validate the stack lists."""
     if not CONFIG.is_file():
         sample = CONFIG.parent / "compose-all.conf.sample"
         if not sample.is_file():
             sample = SCRIPT.parent / "compose-all.conf.sample"
-
         raise ComposeError(
             f"configuration missing: {CONFIG}\n"
             f"Create it from the sample: cp {sample} {CONFIG}"
         )
-    text = CONFIG.read_text()
-    old_bash_settings = re.search(
-        r"(?m)^\s*(?:COMPOSE_BASE_DIR|SERVIZI(?:_[A-Z0-9_]+)?)\s*=",
-        text,
-    )
-    if old_bash_settings:
-        raise ComposeError(
-            f"{CONFIG} uses the retired Bash format; rewrite it as TOML "
-            "using compose-all.conf.sample"
-        )
 
+    parser = configparser.ConfigParser(interpolation=None, strict=True, empty_lines_in_values=False)
     try:
-        config = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise ComposeError(f"invalid TOML in {CONFIG}: {error}") from error
+        parser.read_string(CONFIG.read_text())
+    except configparser.Error as error:
+        raise ComposeError(f"invalid INI in {CONFIG}: {error}") from error
 
-    base = pathlib.Path(config.get("compose_base_dir", "")).expanduser()
-    services = config.get("services", [])
-    if not base.is_absolute() or not isinstance(services, list) or not services:
+    if parser.defaults():
+        raise ComposeError("the [DEFAULT] section is not supported")
+    unknown_sections = set(parser.sections()) - {"compose-all", "lists", "update"}
+    if unknown_sections:
+        raise ComposeError("unknown configuration sections: " + ", ".join(sorted(unknown_sections)))
+    if not parser.has_section("compose-all"):
+        raise ComposeError("configuration requires a [compose-all] section")
+
+    main = parser["compose-all"]
+    unknown_main = set(main) - {"compose_base_dir", "services"}
+    if unknown_main:
+        raise ComposeError("unknown compose-all options: " + ", ".join(sorted(unknown_main)))
+    base = pathlib.Path(main.get("compose_base_dir", "")).expanduser()
+    if "\n" in main.get("compose_base_dir", ""):
+        raise ComposeError("compose_base_dir must be a single-line path")
+    services = [line.strip() for line in main.get("services", "").splitlines() if line.strip()]
+    if not base.is_absolute() or not services:
         raise ComposeError(
             "configure an absolute compose_base_dir and a non-empty services "
             f"list in {CONFIG}"
         )
 
     lists = {}
-    for key, value in (config.get("lists") or {}).items():
-        if not isinstance(value, list):
-            raise ComposeError(f"lists.{key} must be an array")
+    if parser.has_section("lists"):
+        for key, value in parser["lists"].items():
+            lists[key.upper()] = [line.strip() for line in value.splitlines() if line.strip()]
 
-        lists[key.upper()] = value
-
-    options = config.get("update", {})
-    if not isinstance(options, dict):
-        raise ComposeError("the [update] section must be a TOML table")
-    if "parallel" in options and not isinstance(options["parallel"], bool):
-        raise ComposeError("update.parallel must be true or false")
+    options = {}
+    allowed_options = {
+        "parallel", "watch_seconds", "min_free_gib", "min_free_percent",
+        "containerd_root", "extra_space_paths", "state_dir",
+    }
+    if parser.has_section("update"):
+        section = parser["update"]
+        unknown_options = set(section) - allowed_options
+        if unknown_options:
+            raise ComposeError("unknown update options: " + ", ".join(sorted(unknown_options)))
+        for key, value in section.items():
+            if key == "parallel":
+                if value.lower() not in ("true", "false"):
+                    raise ComposeError("update.parallel must be true or false")
+                options[key] = value.lower() == "true"
+            elif key in ("watch_seconds", "min_free_gib", "min_free_percent"):
+                if not re.fullmatch(r"[0-9]+", value):
+                    raise ComposeError(f"update.{key} must be a non-negative integer")
+                options[key] = int(value)
+                if key == "watch_seconds" and options[key] == 0:
+                    raise ComposeError("update.watch_seconds must be a positive integer")
+                if key == "min_free_percent" and options[key] > 100:
+                    raise ComposeError("update.min_free_percent must be at most 100")
+            elif key == "extra_space_paths":
+                options[key] = [line.strip() for line in value.splitlines() if line.strip()]
+            else:
+                if not value or "\n" in value:
+                    raise ComposeError(f"update.{key} must be a non-empty single-line path")
+                options[key] = value
 
     return base, services, lists, options
 
@@ -357,7 +384,8 @@ def phase_run(
                 statuses.append(False)
             if logfile.exists() and not quiet:
                 print(f"[{stack}]", flush=True)
-                print(logfile.read_text(errors="replace"), end="", flush=True)
+                with logfile.open(errors="replace") as log:
+                    print(log.read(), end="", flush=True)
         if not all(statuses):
             raise ComposeError("parallel phase was interrupted or a pane is still running")
     finally:
@@ -672,12 +700,11 @@ def check_builds(stacks, base, log_dir):
         if len(repo) > 1:
             raise ValueError("ambiguous registry: " + uri)
         if repo:
-            prefix = (
-                repo[0]
-                .removeprefix("https://")
-                .removeprefix("http://")
-                .strip("/")
-            )
+            prefix = repo[0]
+            for scheme in ("https://", "http://"):
+                if prefix.startswith(scheme):
+                    prefix = prefix[len(scheme):]
+            prefix = prefix.strip("/")
             name = prefix + "/" + name
         elif "/" not in name:
             name = "docker.io/library/" + name
@@ -1525,6 +1552,6 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (ComposeError, OSError, tomllib.TOMLDecodeError) as error:
+    except (ComposeError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         raise SystemExit(1)

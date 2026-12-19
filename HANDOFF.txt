@@ -7,15 +7,17 @@ integration from a pinned standalone version has not been implemented.
 
 Implementation context
 ----------------------
-The distributed command is a single Python 3.11+ file using the standard
-library. Configuration is TOML in `~/.docker-tools/compose-all.conf`. When no
+The distributed command is a single Python 3.8+ file using the standard
+library. Configuration is INI in `~/.docker-tools/compose-all.conf`. When no
 configuration exists, the command suggests a sample in the configuration
 directory or beside the executable.
 
-`upgrade-legacy.sh` migrates a root installation from Bash to Python. It
-downloads a fixed command revision, converts supported literal assignments,
-backs up the previous files under `/root` and removes the two legacy helpers.
-Its download revision is independent of the latest repository revision.
+`upgrade-legacy.sh` migrates a root installation from supported Bash, TOML or
+INI configuration. TOML conversion requires Python 3.11+; the installed
+command and other migration paths require Python 3.8+. It downloads the
+command from main, validates its INI format, backs up the files and removes
+legacy helpers. Pin a published compatible command revision when available;
+the current branch contains changes that have not yet been published.
 
 Update checks configuration, disk space and initial stack health, pulls
 images, verifies BuildKit provenance to select build targets, starts only

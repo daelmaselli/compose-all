@@ -1,18 +1,20 @@
 # Copy to ~/.docker-tools/compose-all.conf and customize.
-compose_base_dir = "~/docker"
-services = [
-  # "web",
-]
+[compose-all]
+compose_base_dir = ~/docker
+services =
+    # web
 
 # Additional selectable lists, used with: compose-all -l REDUCED ps
 [lists]
-# reduced = ["web"]
+# reduced =
+#     web
 
 [update]
 parallel = true
 watch_seconds = 10
 min_free_gib = 5
 min_free_percent = 10
-# containerd_root = "/var/lib/containerd"
-# extra_space_paths = ["/additional/path"]
-# state_dir = "~/.docker-tools/compose-all-state"
+# containerd_root = /var/lib/containerd
+# extra_space_paths =
+#     /additional/path
+# state_dir = ~/.docker-tools/compose-all-state

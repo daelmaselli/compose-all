@@ -4,7 +4,7 @@ A Python command-line tool for running Docker Compose commands across multiple s
 
 ## Requirements
 
-- Python 3.11 or later (standard library only), Docker Buildx with registry access for selective builds, and a local Docker daemon (Unix socket) for the disk-space check.
+- Python 3.8 or later (standard library only), Docker Buildx with registry access for selective builds, and a local Docker daemon (Unix socket) for the disk-space check.
 - Docker Engine and the Docker Compose plugin (`docker compose`), with access to the daemon and stacks. `update` requires a Compose version that supports `up --wait`.
 - `tmux` and an interactive terminal for `-p`. Update uses tmux for parallel pull/build when available and falls back to sequential execution when it is missing.
 - Write permission to install the script in `/usr/local/bin`.
@@ -13,18 +13,18 @@ A Python command-line tool for running Docker Compose commands across multiple s
 
 ### Upgrade a legacy root installation
 
-For the former Bash/Python installation in `/root/bin`, run as root after reviewing the script:
+For an existing root installation in `/root/bin` or `/usr/local/bin`, review and run:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/daelmaselli/compose-all/main/upgrade-legacy.sh | sh
 ```
 
-The script requires Python 3.11 or later, curl and tar. It downloads the new command from a fixed commit, converts `/root/.docker-tools/compose-all.conf` and removes the two legacy helper scripts. It supports literal Bash assignments and arrays; configuration containing expansions, commands or other unsupported syntax must be converted manually. The configuration is never executed. Aliases, the sample configuration and state files are untouched.
+The script requires Python 3.8 or later, curl, tar and gzip. It downloads the current command from `main`, checks that it supports the expected INI format, and migrates `/root/.docker-tools/compose-all.conf`. Bash legacy configuration must contain only supported literal assignments and arrays; it is never executed. TOML conversion additionally needs an available Python 3.11 or later; the script searches versioned Python commands as well as `python3`. An existing INI configuration is validated and preserved. Unsupported or ambiguous input stops the migration before installation.
 
-Before changing the installation, it saves the three executables and original configuration in `/root/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz`. To restore them, use the backup path printed by the script:
+The download follows `main`, which can change; review the downloaded script and command and use a trusted source before running an upgrade. If both installation paths exist, resolve the ambiguity manually. Before changing the installation, the script backs up the executable, configuration and any legacy helpers in `/root/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz`; it removes legacy helpers after installing the new command. Aliases, the sample configuration and state files are untouched. Restore from the printed backup path with:
 
 ```sh
-tar -xzf /root/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz -C /root
+tar -xzf /root/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz -C /
 ```
 
 ### New installation
@@ -58,19 +58,18 @@ Then reopen the shell or reload the file. Installation does not modify `.bashrc`
 
 ## Configuration
 
-Edit `~/.docker-tools/compose-all.conf`. The `.conf` suffix is a filename convention; its contents are TOML with multiline arrays for readable stack lists. The old Bash format is unsupported. Common legacy assignments are detected and produce a migration error; other malformed TOML produces a parser error:
+Edit `~/.docker-tools/compose-all.conf`. It is INI: list entries occupy separate indented lines, in execution order. Comments start with `#` or `;` on their own line; interpolation is disabled, so `%` in paths is literal.
 
-```toml
-compose_base_dir = "~/docker"
-services = [
-  "database",
-  "application",
-]
+```ini
+[compose-all]
+compose_base_dir = ~/docker
+services =
+    database
+    application
 
 [lists]
-reduced = [
-  "database",
-]
+reduced =
+    database
 
 [update]
 parallel = true
@@ -79,7 +78,7 @@ min_free_gib = 5
 min_free_percent = 10
 ```
 
-The old Bash configuration format is no longer supported. Expand `~` in paths; each stack directory must contain a Docker Compose configuration.
+`compose_base_dir` must resolve to an absolute path, and each stack directory must contain a Docker Compose configuration. The command no longer reads TOML or Bash configuration directly; use the upgrade script or convert it manually. TOML features or values that cannot be represented without loss are rejected during migration.
 
 ## Usage
 
