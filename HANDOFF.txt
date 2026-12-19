@@ -12,12 +12,13 @@ library. Configuration is INI in `~/.docker-tools/compose-all.conf`. When no
 configuration exists, the command suggests a sample in the configuration
 directory or beside the executable.
 
-`upgrade-legacy.sh` migrates a root installation from supported Bash, TOML or
-INI configuration. TOML conversion requires Python 3.11+; the installed
-command and other migration paths require Python 3.8+. It downloads the
-command from main, validates its INI format, backs up the files and removes
-legacy helpers. Pin a published compatible command revision when available;
-the current branch contains changes that have not yet been published.
+`install.sh` installs or upgrades after a terminal confirmation, checks basic
+requirements and never rewrites an existing INI configuration. New root
+installations use `/usr/local/bin`; non-root installations use `~/.local/bin`.
+It backs up existing commands and configuration, follows main and does not
+run update. `upgrade-legacy.sh` remains available with its original Bash/TOML
+conversion behavior for older root installations. TOML conversion requires
+Python 3.11+; the installed command and new installer require Python 3.8+.
 
 Update checks configuration, disk space and initial stack health, pulls
 images, verifies BuildKit provenance to select build targets, starts only
@@ -42,6 +43,11 @@ they do not record enough digest detail to establish a false positive. Selective
 build checks now write incremental JSON diagnostics to
 `build-<stack>.provenance-details`. These include private image references and
 must be reviewed before sharing. Build selection itself is unchanged.
+
+Startup selection writes `startup-<stack>.jsonl` with pull image snapshots,
+the checks actually performed and their decision. Platform image inspection
+and container manifest values are recorded separately. As with other run logs,
+successful runs with no reported changes remove these diagnostics.
 
 The user reports that builds are selected on every run. The reason is not yet
 confirmed. Inspect the latest retained `build-*.provenance` files and the

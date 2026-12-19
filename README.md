@@ -7,54 +7,38 @@ A Python command-line tool for running Docker Compose commands across multiple s
 - Python 3.8 or later (standard library only), Docker Buildx with registry access for selective builds, and a local Docker daemon (Unix socket) for the disk-space check.
 - Docker Engine and the Docker Compose plugin (`docker compose`), with access to the daemon and stacks. `update` requires a Compose version that supports `up --wait`.
 - `tmux` and an interactive terminal for `-p`. Update uses tmux for parallel pull/build when available and falls back to sequential execution when it is missing.
-- Write permission to install the script in `/usr/local/bin`.
+- Write permission to the chosen installation directory: `/usr/local/bin` for a new root installation or `~/.local/bin` for a new non-root installation.
 
 ## Installation
 
-### Upgrade a legacy root installation
-
-For an existing root installation in `/root/bin` or `/usr/local/bin`, review and run:
+Use the same installer for a new installation or an upgrade. It displays the selected paths, checks the available tools and asks for confirmation before modifying files:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/daelmaselli/compose-all/main/upgrade-legacy.sh | sh
+curl -fsSL https://raw.githubusercontent.com/daelmaselli/compose-all/main/install.sh | sh
 ```
 
-The script requires Python 3.8 or later, curl, tar and gzip. It downloads the current command from `main`, checks that it supports the expected INI format, and migrates `/root/.docker-tools/compose-all.conf`. Bash legacy configuration must contain only supported literal assignments and arrays; it is never executed. TOML conversion additionally needs an available Python 3.11 or later; the script searches versioned Python commands as well as `python3`. An existing INI configuration is validated and preserved. Unsupported or ambiguous input stops the migration before installation.
-
-The download follows `main`, which can change; review the downloaded script and command and use a trusted source before running an upgrade. If both installation paths exist, resolve the ambiguity manually. Before changing the installation, the script backs up the executable, configuration and any legacy helpers in `/root/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz`; it removes legacy helpers after installing the new command. Aliases, the sample configuration and state files are untouched. Restore from the printed backup path with:
+The confirmation is read from the controlling terminal, including when the script is piped to `sh`. Without an interactive terminal, the installer stops. To review it before execution and detect download errors separately:
 
 ```sh
-tar -xzf /root/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz -C /
+curl -fsSL https://raw.githubusercontent.com/daelmaselli/compose-all/main/install.sh -o install.sh &&
+sh install.sh
 ```
 
-### New installation
+The installer supports Linux and macOS and requires Python 3.8 or later, curl, tar, gzip and standard shell utilities. It reports whether Docker, Compose with `up --wait`, Buildx, access to the Docker daemon and tmux are available; missing Docker tools are reported but do not prevent installation. The installed command still requires the tools described above for the operations that use them. The installer downloads from `main`; review the source and verify its provenance before execution.
 
-From a checkout of the desired version:
+For a new installation run as root, the command is installed in `/usr/local/bin`; a non-root installation uses `~/.local/bin`, which may need to be added to `PATH`. The configuration is created from the sample at `~/.docker-tools/compose-all.conf` only if it does not exist. Edit it to select at least one stack before using the command. The installer uses the `HOME` of the user running it; `sudo` may change that value.
 
-```bash
-sudo install -m 0755 compose-all /usr/local/bin/
-mkdir -p "$HOME/.docker-tools"
-install -m 0644 compose-all.conf.sample "$HOME/.docker-tools/compose-all.conf.sample"
-install -m 0644 aliases.bash "$HOME/.docker-tools/aliases.bash"
-```
+For an existing installation, run the same installer again. It recognizes `~/bin/compose-all`, `/usr/local/bin/compose-all` and `~/.local/bin/compose-all`. If multiple installations are found it stops and asks for manual resolution. It validates an existing INI configuration but never rewrites it. Invalid or unsupported configurations stop the installation and remain untouched. Before replacing an existing command, it backs up that command and any existing configuration in `~/compose-all-backup-YYYYMMDD-HHMMSS.tar.gz`; the output gives the exact restore command. Existing aliases, sample files, state and logs are untouched. Installation and upgrade do not start containers or run `compose-all update`.
 
-Place `.docker-tools` in the **home directory of the user running the script**. For example, when running with `sudo` and `HOME=/root`, the files must be in `/root/.docker-tools`. The `sudo` configuration can change `HOME`: check its value in the actual environment. The configuration path is also passed to parallel processes.
+The historical `upgrade-legacy.sh` URL remains available for migrating supported literal Bash or TOML configurations from the former root installation. That legacy script has its original backup and conversion behavior; TOML conversion requires Python 3.11 or later. The new installer does not convert legacy configurations.
 
-Create the configuration from the sample, then customize it:
-
-```bash
-cp -i "$HOME/.docker-tools/compose-all.conf.sample" "$HOME/.docker-tools/compose-all.conf"
-```
-
-Access to the Docker daemon may grant elevated privileges; protect the configuration file and its parent directory from unauthorized changes.
-
-To enable the optional aliases in interactive Bash sessions, add this to `~/.bashrc` manually:
+For a manual installation from a checkout, install `compose-all` in a directory on `PATH` and copy `compose-all.conf.sample` to `~/.docker-tools/compose-all.conf` only when no configuration exists. The optional `aliases.bash` can also be copied into `~/.docker-tools/`. To enable the aliases in interactive Bash sessions, add this line to `~/.bashrc`:
 
 ```bash
 source "$HOME/.docker-tools/aliases.bash"
 ```
 
-Then reopen the shell or reload the file. Installation does not modify `.bashrc`. The aliases operate on the Compose project in the current directory; `dk-shell` lets you choose a container when there is more than one. `dk-upgrade` pulls, builds and restarts the project and suggests a global cleanup without executing it.
+Then reopen the shell or reload the file. The installer does not modify `.bashrc`. The aliases operate on the Compose project in the current directory; `dk-shell` lets you choose a container when there is more than one. `dk-upgrade` pulls, builds and restarts the project and suggests a global cleanup without executing it. Protect the configuration and its parent directory from unauthorized changes: access to the Docker daemon can grant elevated privileges.
 
 ## Configuration
 
@@ -78,7 +62,7 @@ min_free_gib = 5
 min_free_percent = 10
 ```
 
-`compose_base_dir` must resolve to an absolute path, and each stack directory must contain a Docker Compose configuration. The command no longer reads TOML or Bash configuration directly; use the upgrade script or convert it manually. TOML features or values that cannot be represented without loss are rejected during migration.
+`compose_base_dir` must resolve to an absolute path, and each stack directory must contain a Docker Compose configuration. The command no longer reads TOML or Bash configuration directly; use the historical `upgrade-legacy.sh` or convert it manually. TOML features or values that cannot be represented without loss are rejected during migration.
 
 ## Usage
 
@@ -111,6 +95,8 @@ Startup selection compares the container's platform-specific manifest with the c
 The final report is printed after every run, including runs with no changes. It lists changed services in decision order: Pull, Build, Container image, Container. Detailed logs, including provenance decisions and command output, are retained under `~/.docker-tools/compose-all-logs/` when changes or errors occur. A successful run with no changes removes its temporary run directory. `-p` command logs also use the shared log directory and remain there until removed manually.
 
 For selective builds, `build-<stack>.provenance-details` contains JSON lines with the local image ID, provenance material digests and qualifiers, registry reference, and the digests used in each comparison. Entries are written as checks progress, so a failed check can leave partial diagnostics. These logs can identify private image references; review them before sharing.
+
+`startup-<stack>.jsonl` records the image IDs captured before and after the pull, the checks actually performed to select or skip startup, and the reason for the decision. When a platform comparison is reached, it includes the selected platform, the container's manifest digest, and the ID returned by platform-specific image inspection. A null image ID means inspection did not return an ID. Checks can stop at the first reason for selection; later comparisons are not performed. These files follow the same retention rules and may contain private image references and error details.
 
 Free-space thresholds default to 5 GiB and 10% and can be changed with `update.min_free_gib` and `update.min_free_percent`; 0 disables the respective threshold. On OrbStack, the check runs `df` in a temporary, network-isolated container using an existing local image (busybox, alpine, bash, debian, ubuntu, nginx, httpd, redis, or python, in that order); it never pulls an image. If no image can run `df`, update stops. This measures container-visible space and does not verify separate host, VM or builder limits. Set `update.containerd_root` for a non-default containerd directory and `update.extra_space_paths` for additional filesystems. The update stores resolved configuration fingerprints in `$HOME/.docker-tools/compose-all-state`; override with `update.state_dir`.
 

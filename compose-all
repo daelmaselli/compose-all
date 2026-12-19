@@ -447,9 +447,15 @@ def snapshot(directory):
     return config, groups
 
 
-def needs_up(directory, config, groups, build_executed=False):
+def needs_up(directory, config, groups, build_executed=False, log_detail=None):
     """Return true if Compose config, image or a completed build needs up."""
+    def record(event, **details):
+        """Record only checks that actually participate in the decision."""
+        if log_detail is not None:
+            log_detail(event, **details)
+
     if build_executed:
+        record("selection reason", reason="build completed")
         return True
 
     try:
@@ -463,15 +469,24 @@ def needs_up(directory, config, groups, build_executed=False):
         }
         for name, spec in config["services"].items():
             if not hashes.get(name):
+                record("selection reason", service=name, reason="compose config hash unavailable")
                 return True
             image = spec.get("image") or config["name"] + "-" + name
             if not groups[name]:
+                record("selection reason", service=name, reason="container missing")
                 return True
 
             for item in groups[name]:
                 labels = (item.get("Config") or {}).get("Labels") or {}
                 config_changed = labels.get("com.docker.compose.config-hash") != hashes.get(name)
+                record(
+                    "config hash comparison", service=name,
+                    container_id=item.get("Id"),
+                    container_hash=labels.get("com.docker.compose.config-hash"),
+                    current_hash=hashes.get(name), matched=not config_changed,
+                )
                 if config_changed:
+                    record("selection reason", service=name, reason="compose config hash changed")
                     return True
                 # This descriptor identifies the manifest actually used at creation.
                 descriptor = item.get("ImageManifestDescriptor")
@@ -479,16 +494,33 @@ def needs_up(directory, config, groups, build_executed=False):
                     "application/vnd.oci.image.manifest.v1+json",
                     "application/vnd.docker.distribution.manifest.v2+json",
                 }:
+                    media_type = descriptor.get("mediaType") if isinstance(descriptor, dict) else None
+                    record(
+                        "selection reason", service=name, container_id=item.get("Id"),
+                        reason="container manifest descriptor unavailable or unsupported",
+                        descriptor_type=type(descriptor).__name__, media_type=media_type,
+                    )
                     return True
                 digest = descriptor.get("digest")
                 if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                    record(
+                        "selection reason", service=name, container_id=item.get("Id"),
+                        reason="container manifest digest unavailable or invalid", digest=digest,
+                    )
                     return True
 
                 platform = spec.get("platform") or os.environ.get("DOCKER_DEFAULT_PLATFORM")
+                if spec.get("platform"):
+                    platform_source = "service"
+                elif platform:
+                    platform_source = "environment"
+                else:
+                    platform_source = "daemon"
                 if not platform:
                     if default_platform is None:
                         info = json.loads(docker(directory, "info", "--format", "{{json .}}"))
                         if not isinstance(info, dict):
+                            record("selection reason", service=name, reason="docker platform information unavailable")
                             return True
                         architectures = {
                             "x86_64": "amd64", "amd64": "amd64",
@@ -498,12 +530,18 @@ def needs_up(directory, config, groups, build_executed=False):
                         architecture = architectures.get(info.get("Architecture"))
                         operating_system = info.get("OSType")
                         if not architecture or not operating_system:
+                            record(
+                                "selection reason", service=name,
+                                reason="docker platform information incomplete",
+                                os=operating_system, architecture=info.get("Architecture"),
+                            )
                             return True
                         default_platform = f"{operating_system}/{architecture}"
                     platform = default_platform
                 if not isinstance(platform, str) or not re.fullmatch(
                     r"[a-z0-9_]+/[a-z0-9_]+(?:/[a-z0-9_]+)?", platform
                 ):
+                    record("selection reason", service=name, reason="platform invalid", platform=platform)
                     return True
 
                 # Compare the selected manifest, not the multi-platform index.
@@ -511,10 +549,23 @@ def needs_up(directory, config, groups, build_executed=False):
                     directory, "image", "inspect", "--platform", platform,
                     "--format", "{{.Id}}", image,
                 ).strip()
+                record(
+                    "manifest comparison", service=name, image=image,
+                    container_id=item.get("Id"), container_image_id=item.get("Image"),
+                    platform=platform, platform_source=platform_source,
+                    container_manifest_digest=digest,
+                    inspected_platform_image_id=current, matched=current == digest,
+                )
                 if current != digest:
+                    record("selection reason", service=name, reason="platform image comparison differs")
                     return True
+        record("selection reason", reason="all checks matched")
         return False
-    except (ComposeError, ValueError, KeyError, TypeError):
+    except (ComposeError, ValueError, KeyError, TypeError) as error:
+        record(
+            "selection reason", reason="startup check failed",
+            error_type=type(error).__name__, error=str(error),
+        )
         return True
 
 
@@ -530,6 +581,22 @@ def state_file(state_dir, directory, project):
     return state_dir / (hashlib.sha256(key.encode()).hexdigest() + ".json")
 
 
+def write_startup_detail(log_dir, stack, event, **details):
+    """Append one startup diagnostic without recording resolved configuration."""
+    with (log_dir / f"startup-{stack}.jsonl").open("a") as log:
+        log.write(json.dumps({"event": event, **details}, sort_keys=True) + "\n")
+
+
+def log_image_snapshot(log_dir, stack, config, images, phase):
+    """Record image IDs captured for the pull report without inspecting again."""
+    for name, service in config["services"].items():
+        image = service.get("image") or config["name"] + "-" + name
+        write_startup_detail(
+            log_dir, stack, "image snapshot", phase=phase,
+            service=name, image=image, image_id=images.get(name),
+        )
+
+
 def select_startup(stacks, base, state_dir, log_dir, build_status, force_start=False):
     """Select stacks whose config or actual container state needs updating."""
     selected = []
@@ -541,11 +608,26 @@ def select_startup(stacks, base, state_dir, log_dir, build_status, force_start=F
             old = json.loads(reference.read_text()).get("config_sha256")
         except (OSError, ValueError):
             old = None
-        config_changed = old != config_fingerprint(config)
-        if config_changed or needs_up(
-            directory, config, groups, build_status.get(stack, False)
-        ):
+        fingerprint = config_fingerprint(config)
+        config_changed = old != fingerprint
+
+        def log_detail(event, **details):
+            """Associate each check with the stack being evaluated."""
+            write_startup_detail(log_dir, stack, event, **details)
+
+        log_detail(
+            "state fingerprint comparison", stored_fingerprint=old,
+            current_fingerprint=fingerprint, matched=not config_changed,
+        )
+        if config_changed:
+            log_detail("selection reason", reason="stored configuration changed or unavailable")
             selected.append(stack)
+            log_detail("decision", selected=True)
+        elif needs_up(directory, config, groups, build_status.get(stack, False), log_detail):
+            selected.append(stack)
+            log_detail("decision", selected=True)
+        else:
+            log_detail("decision", selected=False)
     return selected
 
 
@@ -1131,6 +1213,7 @@ def update(
             before_groups[stack] = groups
             # Capture tag IDs before pull so later builds do not blur the pull result.
             before_images[stack] = snapshot_image_ids(stack, base, config)
+            log_image_snapshot(log_dir, stack, config, before_images[stack], "before pull")
             if not quiet:
                 print(f"[{stack}] healthy")
         phase_end(phase, quiet)
@@ -1167,6 +1250,7 @@ def update(
         # Record image IDs now, before builds can replace local service images.
         for stack in stacks:
             pulled_images[stack] = snapshot_image_ids(stack, base, configs[stack])
+            log_image_snapshot(log_dir, stack, configs[stack], pulled_images[stack], "after pull")
         phase_end(phase, quiet, f"{len(stacks)} stacks processed")
 
         if pull_only:
@@ -1395,6 +1479,10 @@ def update(
         if stack not in pulled_images and stack in before_images and stack in configs:
             try:
                 pulled_images[stack] = snapshot_image_ids(stack, base, configs[stack])
+                log_image_snapshot(
+                    log_dir, stack, configs[stack], pulled_images[stack],
+                    "recovery after interruption",
+                )
             except (ComposeError, OSError, ValueError, KeyError, TypeError) as error:
                 if not errors:
                     errors.append(str(error))
