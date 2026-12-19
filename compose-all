@@ -272,8 +272,6 @@ def phase_run(
         log_dir = pathlib.Path(log_dir)
 
     session = f"compose-all-{os.getpid()}"
-    # Start a shell in the first pane so send-keys can run its Compose command.
-    run(["tmux", "new-session", "-d", "-s", session, "-n", "compose"])
     panes = []
     try:
         for i, stack in enumerate(stacks):
@@ -296,14 +294,13 @@ def phase_run(
                     capture=True,
                 ).stdout.strip()
             else:
-                run(
-                    ["tmux", "send-keys", "-t", session, shell, "C-m"],
-                    capture=True,
-                )
                 pane = run(
-                    ["tmux", "display-message", "-p", "-t", session, "#{pane_id}"],
+                    ["tmux", "new-session", "-d", "-P", "-F", "#{pane_id}",
+                     "-s", session, "-n", "compose", "bash", "-lc", shell],
                     capture=True,
                 ).stdout.strip()
+                run(["tmux", "set-option", "-w", "-t", pane, "pane-border-status", "top"])
+                run(["tmux", "set-option", "-w", "-t", pane, "pane-border-format", " #{pane_title} "])
             panes.append((stack, pane, logfile))
             run(["tmux", "select-pane", "-t", pane, "-T", stack], check=False)
             # Rebalance after every split so the next pane has room to grow.
