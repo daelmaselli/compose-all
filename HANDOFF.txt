@@ -8,10 +8,14 @@ integration from a pinned standalone version has not been implemented.
 Implementation context
 ----------------------
 The distributed command is a single Python 3.11+ file using the standard
-library. Configuration is TOML in `~/.docker-tools/compose-all.conf`; the
-sample file is installed beside the command and beside the user configuration.
-When no configuration exists, the command suggests the installed sample and
-falls back to the sample beside the executable if needed.
+library. Configuration is TOML in `~/.docker-tools/compose-all.conf`. When no
+configuration exists, the command suggests a sample in the configuration
+directory or beside the executable.
+
+`upgrade-legacy.sh` migrates a root installation from Bash to Python. It
+downloads a fixed command revision, converts supported literal assignments,
+backs up the previous files under `/root` and removes the two legacy helpers.
+Its download revision is independent of the latest repository revision.
 
 Update checks configuration, disk space and initial stack health, pulls
 images, verifies BuildKit provenance to select build targets, starts only
@@ -21,11 +25,44 @@ suppresses phase output but retains the same final change report. Retained logs
 are grouped under `~/.docker-tools/compose-all-logs/`; successful no-change
 runs delete their run directory.
 
+Recent fixes restore tmux pane titles, rebalance panes during creation and
+handle a provenance URI containing a digest qualifier. Startup selection now
+compares the manifest actually used by each container with the current image's
+manifest for the selected platform. Missing or ambiguous information causes
+conservative startup selection. This was tested with simulated cases, a local
+Docker containerd store and manifest values observed on the target node; the
+updated command's complete behavior on that node remains to be verified.
+
+Open investigation: repeated builds
+-----------------------------------
+The user reports that builds are selected on every run. The reason is not yet
+confirmed. Inspect the latest retained `build-*.provenance` files and the
+reported selection reasons before changing behavior. If logs are unavailable,
+ask the user for the relevant output; do not assume that a missing provenance
+record and a changed base image have the same cause.
+
+Previously observed build output included a Dockerfile base pinned with both a
+tag and digest. `check_builds()` reconstructs a tag reference from BuildKit's
+material URI and compares recorded digests against the registry manifest and
+its platform descriptors. Whether this explains the repeated builds has not
+been established. Investigate pinned versus unpinned bases, index versus
+platform manifests, BuildKit history availability and fallback reasons.
+Preserve conservative fallback when provenance or platform is ambiguous; do
+not skip a needed build based on an unverified equivalence.
+
+The startup-manifest change does not change build selection. A manifest match
+also does not establish that Dockerfile or build-context changes can be ignored.
+The normal update procedure can start containers and prune resources across
+the node; follow the user's authorization and repository instructions before
+running it or making persistent changes. Protect real configuration and logs
+from publication.
+
 On OrbStack, the disk check uses an existing local image to run `df` without
 network access or pulling. It measures container-visible space, not separate
 host, VM or builder limits. The probe was verified with a local Alpine image;
-insufficient-space and unavailable-image cases were simulated. A complete
-update against live stacks has not been run as part of this work.
+insufficient-space and unavailable-image cases were simulated. Successful
+updates on a separate node have been observed, but not every later change has
+been verified there end to end.
 
 See README.md for installation, configuration, behavior, limitations and the
 release procedure. Follow AGENTS.md and CONTRIBUTING.md for code conventions
