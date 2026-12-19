@@ -35,6 +35,12 @@ updated command's complete behavior on that node remains to be verified.
 
 Open investigation: repeated builds
 -----------------------------------
+Recent retained logs report "base image changed" for the repeated selection;
+they do not record enough digest detail to establish a false positive. Selective
+build checks now write incremental JSON diagnostics to
+`build-<stack>.provenance-details`. These include private image references and
+must be reviewed before sharing. Build selection itself is unchanged.
+
 The user reports that builds are selected on every run. The reason is not yet
 confirmed. Inspect the latest retained `build-*.provenance` files and the
 reported selection reasons before changing behavior. If logs are unavailable,

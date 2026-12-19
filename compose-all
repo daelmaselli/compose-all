@@ -688,10 +688,11 @@ def check_builds(stacks, base, log_dir):
                 name = "docker.io/" + name
         return name + ("@" if version.startswith("sha256:") else ":") + version
 
-    def unchanged(image_id, project, service):
+    def unchanged(image_id, project, service, log_detail):
         """Check whether every recorded base image digest is still current."""
         image = json.loads(run(["docker", "image", "inspect", image_id], capture=True).stdout)[0]
         refs = (image.get("Identity") or {}).get("Build") or []
+        log_detail("history", {"references": len(refs)})
         if not refs:
             raise ProvenanceUnavailable("build provenance unavailable")
         record = None
@@ -730,17 +731,25 @@ def check_builds(stacks, base, log_dir):
             raise ProvenanceUnavailable(
                 "provenance cannot be reliably associated with image and service"
             )
+        log_detail("history match", {"matched": True})
         materials = record.get("Materials") or []
+        log_detail("materials", {"count": len(materials)})
         if not materials:
             raise ProvenanceUnavailable("no base image in provenance")
         for material in materials:
             digests = material.get("Digests") or []
+            log_detail("material", {"recorded_digests": digests})
             if len(digests) != 1 or not digests[0].startswith("sha256:"):
                 raise ProvenanceUnavailable("base image digest missing or ambiguous")
             qualifiers = parse_query(material.get("URI", "").partition("?")[2], keep_blank_values=True)
+            log_detail("qualifiers", {
+                "digest_qualifiers": qualifiers.get("digest", []),
+                "platform_qualifiers": qualifiers.get("platform", []),
+            })
             if "digest" in qualifiers and qualifiers["digest"] != digests:
                 raise ProvenanceUnavailable("base image digest qualifier missing or inconsistent")
             reference = base_ref(material)
+            log_detail("registry lookup", {"reference": reference})
             manifest_output = run(
                 [
                     "docker", "buildx", "imagetools", "inspect", "--format",
@@ -766,6 +775,12 @@ def check_builds(stacks, base, log_dir):
                     )
                     if platform_matches:
                         compatible.add(desc.get("digest"))
+            log_detail("comparison", {
+                "registry_digest": digest,
+                "compatible_digests": sorted(compatible, key=str),
+                "recorded_digest": digests[0],
+                "matched": digests[0] in compatible,
+            })
             if digests[0] not in compatible:
                 return False
         return True
@@ -775,10 +790,21 @@ def check_builds(stacks, base, log_dir):
         config = compose_config(directory)
         targets, fallback = [], []
         service_results = {}
+        detail_path = log_dir / f"build-{stack}.provenance-details"
+        detail_path.write_text("")
 
         for name, service in config["services"].items():
             if "build" not in service:
                 continue
+
+            def log_detail(event, details):
+                """Append diagnostics immediately so failed checks retain context."""
+                with detail_path.open("a") as detail_log:
+                    detail_log.write(json.dumps({
+                        "service": name,
+                        "event": event,
+                        **details,
+                    }, sort_keys=True) + "\n")
 
             image = service.get("image") or config["name"] + "-" + name
             inspected = subprocess.run(
@@ -788,9 +814,11 @@ def check_builds(stacks, base, log_dir):
                 capture_output=True,
             )
             image_id = inspected.stdout.strip() if inspected.returncode == 0 else ""
+            log_detail("local image", {"image_id": image_id or None})
             if not image_id:
                 targets.append(name)
                 fallback.append((name, "local image unavailable"))
+                log_detail("decision", {"reason": "local image unavailable", "selected": True})
                 service_results[name] = {
                     "selected": True,
                     "reason": "local image unavailable",
@@ -799,7 +827,7 @@ def check_builds(stacks, base, log_dir):
                 continue
 
             try:
-                if unchanged(image_id, config["name"], name):
+                if unchanged(image_id, config["name"], name, log_detail):
                     service_results[name] = {
                         "selected": False,
                         "reason": "base image unchanged",
@@ -820,6 +848,11 @@ def check_builds(stacks, base, log_dir):
                     "reason": str(error),
                     "fallback": True,
                 }
+            log_detail("decision", {
+                "reason": service_results[name]["reason"],
+                "selected": service_results[name]["selected"],
+                "fallback": service_results[name]["fallback"],
+            })
 
         target_text = "\n".join(targets) + ("\n" if targets else "")
         fallback_text = "".join(
