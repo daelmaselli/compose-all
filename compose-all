@@ -425,6 +425,7 @@ def needs_up(directory, config, groups, build_executed=False):
         return True
 
     try:
+        default_platform = None
         output = docker(directory, "compose", "config", "--hash", "*")
         hashes = {
             key: value
@@ -433,16 +434,56 @@ def needs_up(directory, config, groups, build_executed=False):
             )
         }
         for name, spec in config["services"].items():
+            if not hashes.get(name):
+                return True
             image = spec.get("image") or config["name"] + "-" + name
-            image_id = docker(directory, "image", "inspect", "--format", "{{.Id}}", image).strip()
-            if not groups[name] or not image_id:
+            if not groups[name]:
                 return True
 
             for item in groups[name]:
                 labels = (item.get("Config") or {}).get("Labels") or {}
                 config_changed = labels.get("com.docker.compose.config-hash") != hashes.get(name)
-                image_changed = item.get("Image") != image_id
-                if config_changed or image_changed:
+                if config_changed:
+                    return True
+                # This descriptor identifies the manifest actually used at creation.
+                descriptor = item.get("ImageManifestDescriptor")
+                if not isinstance(descriptor, dict) or descriptor.get("mediaType") not in {
+                    "application/vnd.oci.image.manifest.v1+json",
+                    "application/vnd.docker.distribution.manifest.v2+json",
+                }:
+                    return True
+                digest = descriptor.get("digest")
+                if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                    return True
+
+                platform = spec.get("platform") or os.environ.get("DOCKER_DEFAULT_PLATFORM")
+                if not platform:
+                    if default_platform is None:
+                        info = json.loads(docker(directory, "info", "--format", "{{json .}}"))
+                        if not isinstance(info, dict):
+                            return True
+                        architectures = {
+                            "x86_64": "amd64", "amd64": "amd64",
+                            "aarch64": "arm64", "arm64": "arm64",
+                            "i386": "386", "i686": "386", "386": "386",
+                        }
+                        architecture = architectures.get(info.get("Architecture"))
+                        operating_system = info.get("OSType")
+                        if not architecture or not operating_system:
+                            return True
+                        default_platform = f"{operating_system}/{architecture}"
+                    platform = default_platform
+                if not isinstance(platform, str) or not re.fullmatch(
+                    r"[a-z0-9_]+/[a-z0-9_]+(?:/[a-z0-9_]+)?", platform
+                ):
+                    return True
+
+                # Compare the selected manifest, not the multi-platform index.
+                current = docker(
+                    directory, "image", "inspect", "--platform", platform,
+                    "--format", "{{.Id}}", image,
+                ).strip()
+                if current != digest:
                     return True
         return False
     except (ComposeError, ValueError, KeyError, TypeError):
