@@ -82,6 +82,8 @@ min_free_percent = 10
 
 `compose_base_dir` must resolve to an absolute path, and each stack directory must contain a Docker Compose configuration. The command no longer reads TOML or Bash configuration directly; use the historical `upgrade-legacy.sh` or convert it manually. TOML features or values that cannot be represented without loss are rejected during migration.
 
+Without a selector, commands use the default `services` list in order. Define additional lists under `[lists]` and select one with `-l NAME`: in the example, `-l REDUCED` runs only the `database` stack. List names are case-insensitive.
+
 ## Usage
 
 ```bash
@@ -89,6 +91,7 @@ compose-all ps
 compose-all -r down
 compose-all -p pull
 compose-all -l REDUCED ps
+compose-all -a ps
 compose-all -l REDUCED update -q
 compose-all update --pull-only
 compose-all update --force-build
@@ -98,6 +101,16 @@ compose-all prune
 ```
 
 Options `-r`, `-p` and `-l NAME` come before the Compose command. Commands other than `update` and `prune`, together with their arguments, are passed to `docker compose` for each stack. Execution is sequential and stops at the first error; `-r` reverses the order. `-p` runs stacks in parallel in tmux panes: it does not guarantee order and is unsuitable for commands requiring interactive input. Retained logs are stored under `~/.docker-tools/compose-all-logs/` and can be removed manually. Run `compose-all --help` or `compose-all update --help` for command help.
+
+`-a` selects all Compose projects with existing containers, including stopped containers and projects outside `compose_base_dir`. It uses the project name and Compose files recorded on the containers, stops if project labels or files are unavailable or inconsistent or if different projects share a working directory, and processes projects alphabetically rather than in dependency order. `-a` and `-l` cannot be combined. After `down` removes a project's containers, that project can no longer be discovered by `-a`. `-a update` retains the usual initial health checks, so stopped services can still interrupt an update.
+
+To update only the `REDUCED` list daily at 03:00, add this example to the crontab of the user who owns the configuration and has Docker access:
+
+```cron
+0 3 * * * /usr/local/bin/compose-all -l REDUCED update -q
+```
+
+Adjust the command path for the installation and ensure cron's `PATH` includes Docker and other required tools. `-q` prints the final report and runs without an interactive terminal. **The final cleanup is global even when a list selects only some stacks:** it can remove unused Docker resources belonging to other projects.
 
 `compose-all prune` performs the same global Docker cleanup as `update`, without requiring stack configuration. It removes stopped non-Compose containers, unused networks and images, and build cache across the node, including resources outside configured stacks. Images useful for rollback may be removed.
 

@@ -26,6 +26,8 @@ SCRIPT = pathlib.Path(__file__).resolve()
 CONFIG_FORMAT_VERSION = 2
 VERSION = "development"
 REVISION = "unknown"
+DISCOVERED_STACKS = {}
+DISCOVERED_DIRECTORIES = {}
 
 
 class ComposeError(RuntimeError):
@@ -70,8 +72,17 @@ def docker(directory, *args, capture=True):
     if directory is not None:
         env["PWD"] = os.path.abspath(directory)
 
-    result = run(["docker", *args], cwd=directory, env=env, capture=capture)
+    command = ["docker", *args]
+    if directory is not None and args and args[0] == "compose":
+        command = compose_command(directory, args[1:])
+    result = run(command, cwd=directory, env=env, capture=capture)
     return result.stdout if capture else None
+
+
+def compose_command(directory, args):
+    """Use recorded project and configuration files for discovered stacks."""
+    options = DISCOVERED_DIRECTORIES.get(str(directory), [])
+    return ["docker", "compose", *options, *args]
 
 
 def run_logged(args, *, cwd=None, logfile, quiet=False, env=None):
@@ -220,11 +231,60 @@ def read_config():
 
 def stack_dir(base, name):
     """Return the configured stack directory or fail with its path."""
-    directory = (base / name).absolute()
+    directory = DISCOVERED_STACKS.get(name, base / name).absolute()
     if not directory.is_dir():
         raise ComposeError(f"stack directory not found: {directory}")
 
     return directory
+
+
+def discover_stacks():
+    """Find Compose projects with existing containers, including stopped ones."""
+    ids = docker(None, "ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project").split()
+    if not ids:
+        return []
+    containers = json.loads(docker(None, "inspect", *ids))
+    projects = {}
+    directories = {}
+    for container in containers:
+        labels = (container.get("Config") or {}).get("Labels") or {}
+        if labels.get("com.docker.compose.oneoff", "").lower() == "true":
+            continue
+        name = labels.get("com.docker.compose.project", "")
+        path = labels.get("com.docker.compose.project.working_dir", "")
+        files = labels.get("com.docker.compose.project.config_files", "")
+        envfile = labels.get("com.docker.compose.project.environment_file", "")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or not path or not files:
+            raise ComposeError("cannot identify a Compose project from container labels")
+        directory = pathlib.Path(path)
+        if not directory.is_absolute() or not directory.is_dir():
+            raise ComposeError(f"{name}: Compose working directory is unavailable: {path}")
+        directory = directory.absolute()
+        paths = [pathlib.Path(item) for item in files.split(",")]
+        if any(not item.is_absolute() or not item.is_file() for item in paths):
+            raise ComposeError(f"{name}: recorded Compose configuration files are unavailable")
+        if envfile and (not pathlib.Path(envfile).is_absolute() or not pathlib.Path(envfile).is_file()):
+            raise ComposeError(f"{name}: recorded Compose environment file is unavailable")
+        spec = (directory, tuple(paths), envfile)
+        if name in projects and projects[name] != spec:
+            raise ComposeError(f"{name}: containers have inconsistent Compose project labels")
+        if directory in directories and directories[directory] != name:
+            raise ComposeError(f"{directory}: multiple Compose projects share a working directory")
+        projects[name] = spec
+        directories[directory] = name
+
+    DISCOVERED_STACKS.clear()
+    DISCOVERED_DIRECTORIES.clear()
+    for name in sorted(projects):
+        directory, files, envfile = projects[name]
+        options = ["--project-name", name, "--project-directory", str(directory)]
+        if envfile:
+            options.extend(["--env-file", envfile])
+        for path in files:
+            options.extend(["--file", str(path)])
+        DISCOVERED_STACKS[name] = directory
+        DISCOVERED_DIRECTORIES[str(directory)] = options
+    return sorted(projects)
 
 
 def compose_config(directory):
@@ -290,8 +350,8 @@ def phase_run(
     if not parallel:
         for stack in stacks:
             extra = build_targets.get(stack, []) if build_targets else []
-            command = ["docker", "compose", *args, *extra]
             directory = stack_dir(base, stack)
+            command = compose_command(directory, [*args, *extra])
             env = os.environ.copy()
             env["PWD"] = str(directory)
             if log_dir is not None:
@@ -340,7 +400,7 @@ def phase_run(
             prefix = f"{phase_name}-" if phase_name else ""
             logfile = log_dir / f"{prefix}{stack}.log"
             extra = build_targets.get(stack, []) if build_targets else []
-            command = ["docker", "compose", *args, *extra]
+            command = compose_command(stack_dir(base, stack), [*args, *extra])
             status_file = log_dir / f"{prefix}{stack}.status"
             shell = (
                 "set -o pipefail; "
@@ -1440,10 +1500,9 @@ def update(
         phase_start(phase, quiet)
         for stack in selected_for_start:
             directory = stack_dir(base, stack)
-            command = [
-                "docker", "compose", "up", "-d", "--wait", "--no-build",
-                "--pull", "never",
-            ]
+            command = compose_command(directory, [
+                "up", "-d", "--wait", "--no-build", "--pull", "never",
+            ])
             if not quiet:
                 print(f"[{stack}]", flush=True)
             env = os.environ.copy()
@@ -1578,9 +1637,9 @@ def main(argv=None):
         "-r", action="store_true", dest="reverse",
         help="run selected stacks in reverse order",
     )
-    parser.add_argument(
-        "-l", metavar="NAME", help="select a named stack list"
-    )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("-l", metavar="NAME", help="select a named stack list")
+    selection.add_argument("-a", action="store_true", help="select all discoverable Compose projects, including stopped ones")
     parser.add_argument(
         "command",
         nargs=argparse.REMAINDER,
@@ -1599,8 +1658,8 @@ def main(argv=None):
             description="Prune stopped non-Compose containers, unused networks and images, and build cache across the Docker node.",
         )
         prune_parser.parse_args(command[1:])
-        if args.parallel or args.reverse or args.l is not None:
-            raise ComposeError("prune does not accept -r, -p or -l")
+        if args.parallel or args.reverse or args.l is not None or args.a:
+            raise ComposeError("prune does not accept -r, -p, -l or -a")
         prune_resources()
         return 0
 
@@ -1642,8 +1701,10 @@ def main(argv=None):
         update_args = update_parser.parse_args(command[1:])
 
         base, services, lists, options = read_config()
-        stacks = services if not args.l else lists.get(args.l.upper(), [])
+        stacks = discover_stacks() if args.a else services if not args.l else lists.get(args.l.upper(), [])
         if not stacks:
+            if args.a:
+                raise ComposeError("no Compose projects with existing containers found")
             list_name = "services" if not args.l else f"lists.{args.l.lower()}"
             raise ComposeError(f"list {list_name} is empty or missing in {CONFIG}")
         if args.reverse:
@@ -1660,8 +1721,10 @@ def main(argv=None):
         )
 
     base, services, lists, _options = read_config()
-    stacks = services if not args.l else lists.get(args.l.upper(), [])
+    stacks = discover_stacks() if args.a else services if not args.l else lists.get(args.l.upper(), [])
     if not stacks:
+        if args.a:
+            raise ComposeError("no Compose projects with existing containers found")
         list_name = "services" if not args.l else f"lists.{args.l.lower()}"
         raise ComposeError(f"list {list_name} is empty or missing in {CONFIG}")
     if args.reverse:
@@ -1671,7 +1734,8 @@ def main(argv=None):
         phase_run(stacks, base, command, parallel=True)
     else:
         phase_run(list(stacks), base, command)
-    show_unselected(base, stacks)
+    if not args.a:
+        show_unselected(base, stacks)
     return 0
 
 
