@@ -2,9 +2,9 @@
 
 A Python command-line tool for managing multiple Docker Compose stacks.
 
-## ✨ Key feature: smart update
+## ✨ Key feature: smart update for selected stacks
 
-Run `compose-all update` to pull images, selectively build services, and start only stacks that need changes. It checks stack health, observes restarted containers, and reports what changed. The final cleanup affects unused Docker resources across the node; see the [update details](#update).
+Run `compose-all update` to pull images, selectively build services, and start only stacks that need changes. Use `-l NAME` to update a custom list of stacks. It checks stack health, observes restarted containers, and reports what changed. The final cleanup affects unused Docker resources across the node; see the [update details](#update).
 
 ![Animated example of compose-all update and its change report](docs/update-demo.gif)
 
