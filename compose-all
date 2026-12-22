@@ -32,6 +32,13 @@ class ComposeError(RuntimeError):
     pass
 
 
+def colorize(text, color, stream):
+    """Color terminal output while keeping redirected output and logs plain."""
+    if not stream.isatty() or not os.environ.get("TERM") or os.environ.get("TERM") == "dumb" or "NO_COLOR" in os.environ:
+        return text
+    return f"\033[{color}m{text}\033[0m"
+
+
 def create_log_dir(prefix):
     """Create a run-specific log directory under the shared log location."""
     LOG_ROOT.mkdir(parents=True, exist_ok=True)
@@ -241,7 +248,7 @@ def active_stacks():
         capture_output=True,
     )
     if result.returncode:
-        print("Warning: unable to check active Compose stacks.", file=sys.stderr)
+        print(colorize("Warning: unable to check active Compose stacks.", "33", sys.stderr), file=sys.stderr)
         return []
     return [line.split("\t", 1) for line in result.stdout.splitlines() if line.strip()]
 
@@ -299,7 +306,7 @@ def phase_run(
                     quiet=quiet,
                 )
             else:
-                print(f"==> {stack}", flush=True)
+                print(colorize(f"==> {stack}", "36", sys.stdout), flush=True)
                 result = run(
                     command,
                     cwd=directory,
@@ -1014,7 +1021,7 @@ def check_builds(stacks, base, log_dir):
 def phase_start(name, quiet):
     """Print an unambiguous heading for a phase in normal output."""
     if not quiet:
-        print(f"==> {name}", flush=True)
+        print(colorize(f"==> {name}", "36", sys.stdout), flush=True)
 
 
 def phase_end(name, quiet, detail=None):
@@ -1023,7 +1030,7 @@ def phase_end(name, quiet, detail=None):
         return
 
     suffix = f": {detail}" if detail else " complete"
-    print(f"<== {name}{suffix}", flush=True)
+    print(colorize(f"<== {name}{suffix}", "32", sys.stdout), flush=True)
 
 
 def service_image_id(directory, project, name, service):
@@ -1259,10 +1266,10 @@ def update(
             and not quiet
         )
         if parallel_requested and not parallel and not quiet:
-            print(
+            print(colorize(
                 "Notice: tmux or an interactive terminal unavailable; "
-                "pull and build will run sequentially."
-            )
+                "pull and build will run sequentially.", "33", sys.stdout,
+            ))
 
         phase_run(
             stacks,
@@ -1526,7 +1533,14 @@ def update(
     if not keep_logs:
         shutil.rmtree(log_dir, ignore_errors=True)
 
-    print("\n".join(report))
+    display_report = []
+    for line in report:
+        if line == "Update completed" or line == "No errors.":
+            line = colorize(line, "32", sys.stdout)
+        elif line == "Update interrupted" or line.startswith("Interrupted during:") or line == "Errors:":
+            line = colorize(line, "31", sys.stdout)
+        display_report.append(line)
+    print("\n".join(display_report))
     return 1 if errors else 0
 
 
@@ -1665,5 +1679,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except (ComposeError, OSError) as error:
-        print(f"Error: {error}", file=sys.stderr)
+        print(colorize(f"Error: {error}", "31", sys.stderr), file=sys.stderr)
         raise SystemExit(1)

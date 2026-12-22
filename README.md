@@ -1,6 +1,22 @@
 # compose-all
 
-A Python command-line tool for running Docker Compose commands across multiple stacks. Optional Bash aliases help with a single Compose project.
+A Python command-line tool for managing multiple Docker Compose stacks.
+
+## ✨ Key feature: smart update
+
+Run `compose-all update` to pull images, selectively build services, and start only stacks that need changes. It checks stack health, observes restarted containers, and reports what changed. The final cleanup affects unused Docker resources across the node; see the [update details](#update).
+
+![Animated example of compose-all update and its change report](docs/update-demo.gif)
+
+## 🐳 Standard Compose commands
+
+Use `compose-all <command>` like `docker compose <command>` to run Compose commands across the configured stacks. For example, use `ps`, `up -d`, or `down` for all selected stacks.
+
+Stack headings use color on supported terminals. Redirected output remains plain, and `NO_COLOR` disables colors.
+
+![Animated examples of Compose commands across stacks](docs/compose-commands-demo.gif)
+
+Both animations use simulated, abbreviated output and example stack names. Optional Bash aliases help with a single Compose project.
 
 ## Requirements
 
@@ -89,7 +105,7 @@ At the end, an indicative list shows Compose projects with active containers who
 
 ### Update
 
-`update` checks configurations, available disk space and initial stack health, pulls images, verifies build provenance, selectively builds services whose base images changed, then starts only stacks requiring changes, in order. It observes started containers for at least `update.watch_seconds` seconds. Normal output marks the start and completion of each phase and groups pull, provenance and build details by stack. Every run ends with the same change report, grouped into stacks with container changes, other image changes and unchanged services. Service details are ordered as Pull, Build, Container image and Container. Compose checks use the stack directory as both their working directory and `PWD`, preserving symbolic paths.
+`update` checks configurations, available disk space and initial stack health, pulls images, verifies build provenance, selectively builds services whose base images changed, then starts only stacks requiring changes, in order. It observes started containers for at least `update.watch_seconds` seconds. Normal output marks the start and completion of each phase and groups pull, provenance and build details by stack. Phase markers and status messages use color on supported terminals; redirected output and logs remain plain text. Set `NO_COLOR` to disable these colors. Every run ends with the same change report, grouped into stacks with container changes, other image changes and unchanged services. Service details are ordered as Pull, Build, Container image and Container. Compose checks use the stack directory as both their working directory and `PWD`, preserving symbolic paths.
 
 Startup selection compares the container's platform-specific manifest with the current image for the selected platform. If the manifest, platform or platform-specific inspection cannot be verified, the stack is selected conservatively. On Docker installations that do not expose container manifest descriptors, this may cause repeated startup checks.
 
