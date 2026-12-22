@@ -17,14 +17,16 @@ Use the same installer for a new installation or an upgrade. It displays the sel
 curl -fsSL https://raw.githubusercontent.com/daelmaselli/compose-all/main/install.sh | sh
 ```
 
-The confirmation is read from the controlling terminal, including when the script is piped to `sh`. Without an interactive terminal, the installer stops. To review it before execution and detect download errors separately:
+The installer checks the available command before requesting confirmation. If the installed command is unchanged and the configuration exists, it reports that it is already up to date without creating a backup or asking for confirmation. Otherwise, confirmation is read from the controlling terminal, including when the script is piped to `sh`. Without an interactive terminal, an installation or upgrade stops. To review it before execution and detect download errors separately:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/daelmaselli/compose-all/main/install.sh -o install.sh &&
 sh install.sh
 ```
 
-The installer supports Linux and macOS and requires Python 3.8 or later, curl, tar, gzip and standard shell utilities. It reports whether Docker, Compose with `up --wait`, Buildx, access to the Docker daemon and tmux are available; missing Docker tools are reported but do not prevent installation. The installed command still requires the tools described above for the operations that use them. The installer downloads from `main`; review the source and verify its provenance before execution.
+The installer supports Linux and macOS and requires Python 3.8 or later, curl, tar, gzip and standard shell utilities. It reports whether Docker, Compose with `up --wait`, Buildx, access to the Docker daemon and tmux are available; missing Docker tools are reported but do not prevent installation. The installed command still requires the tools described above for the operations that use them. The installer resolves `main` through the GitHub API and downloads files from that exact commit; review the source and verify its provenance before execution. GitHub API availability and rate limits apply.
+
+The installer displays the installed and available versions as the commit's UTC date and time, for example `2026-12-19_1432`. Run `compose-all --version` to display the installed version offline. A manually installed checkout reports `development`; older installations without version metadata are shown as `unknown`. The installer compares command content, so different changes within the same minute are still detected, and unrelated changes on `main` do not require reinstalling the command.
 
 For a new installation run as root, the command is installed in `/usr/local/bin`; a non-root installation uses `~/.local/bin`, which may need to be added to `PATH`. The configuration is created from the sample at `~/.docker-tools/compose-all.conf` only if it does not exist. Edit it to select at least one stack before using the command. The installer uses the `HOME` of the user running it; `sudo` may change that value.
 
@@ -76,9 +78,12 @@ compose-all update --pull-only
 compose-all update --force-build
 compose-all update --sequential
 compose-all update
+compose-all prune
 ```
 
-Options `-r`, `-p` and `-l NAME` come before the Compose command. Commands other than `update`, together with their arguments, are passed to `docker compose` for each stack. Execution is sequential and stops at the first error; `-r` reverses the order. `-p` runs stacks in parallel in tmux panes: it does not guarantee order and is unsuitable for commands requiring interactive input. Retained logs are stored under `~/.docker-tools/compose-all-logs/` and can be removed manually. Run `compose-all --help` or `compose-all update --help` for command help.
+Options `-r`, `-p` and `-l NAME` come before the Compose command. Commands other than `update` and `prune`, together with their arguments, are passed to `docker compose` for each stack. Execution is sequential and stops at the first error; `-r` reverses the order. `-p` runs stacks in parallel in tmux panes: it does not guarantee order and is unsuitable for commands requiring interactive input. Retained logs are stored under `~/.docker-tools/compose-all-logs/` and can be removed manually. Run `compose-all --help` or `compose-all update --help` for command help.
+
+`compose-all prune` performs the same global Docker cleanup as `update`, without requiring stack configuration. It removes stopped non-Compose containers, unused networks and images, and build cache across the node, including resources outside configured stacks. Images useful for rollback may be removed.
 
 At the end, an indicative list shows Compose projects with active containers whose directories do not match configured stacks. Stopped stacks do not appear; errors in this check do not change the result of the main command.
 

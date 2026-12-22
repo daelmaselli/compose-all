@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import contextlib
 import hashlib
 import json
 import os
@@ -23,6 +24,8 @@ CONFIG = (
 LOG_ROOT = CONFIG.parent / "compose-all-logs"
 SCRIPT = pathlib.Path(__file__).resolve()
 CONFIG_FORMAT_VERSION = 2
+VERSION = "development"
+REVISION = "unknown"
 
 
 class ComposeError(RuntimeError):
@@ -84,6 +87,31 @@ def run_logged(args, *, cwd=None, logfile, quiet=False, env=None):
                 print(line, end="", flush=True)
 
         return process.wait()
+
+
+def prune_resources(*, logfile=None, quiet=False):
+    """Prune unused Docker resources, optionally recording command output."""
+    commands = [
+        ["container", "prune", "-f", "--filter", "label!=com.docker.compose.project"],
+        ["network", "prune", "-f"],
+        ["image", "prune", "-af"],
+        ["builder", "prune", "-af"],
+    ]
+    log_context = logfile.open("w") if logfile is not None else contextlib.nullcontext()
+    with log_context as log:
+        for args in commands:
+            command = ["docker", *args]
+            if not quiet:
+                print("  $ " + " ".join(command), flush=True)
+            result = subprocess.run(command, text=True, capture_output=True)
+            output = result.stdout + result.stderr
+            if log is not None:
+                log.write(output)
+                log.flush()
+            if not quiet and output:
+                print(output, end="", flush=True)
+            if result.returncode:
+                raise ComposeError(result.stderr.strip() or "command failed")
 
 
 def tmux_session_exists(session):
@@ -1445,25 +1473,7 @@ def update(
 
         phase = "Clean up Docker resources"
         phase_start(phase, quiet)
-        cleanup_commands = [
-            ["container", "prune", "-f", "--filter", "label!=com.docker.compose.project"],
-            ["network", "prune", "-f"],
-            ["image", "prune", "-af"],
-            ["builder", "prune", "-af"],
-        ]
-        with (log_dir / "cleanup.log").open("w") as log:
-            for args in cleanup_commands:
-                command = ["docker", *args]
-                if not quiet:
-                    print("  $ " + " ".join(command), flush=True)
-                result = subprocess.run(command, text=True, capture_output=True)
-                output = result.stdout + result.stderr
-                log.write(output)
-                log.flush()
-                if not quiet and output:
-                    print(output, end="", flush=True)
-                if result.returncode:
-                    raise ComposeError(result.stderr.strip() or "command failed")
+        prune_resources(logfile=log_dir / "cleanup.log", quiet=quiet)
         phase_end(phase, quiet)
 
     except (ComposeError, OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
@@ -1530,6 +1540,7 @@ def main(argv=None):
             "Commands:\n"
             "  update       Pull images, verify provenance, build when needed,\n"
             "               and start stacks that require changes.\n"
+            "  prune        Remove unused Docker resources across the node.\n"
             "  COMMAND ...  Pass a Compose command and its arguments to each\n"
             "               selected stack."
         ),
@@ -1539,10 +1550,12 @@ def main(argv=None):
             f"  {prog} -l REDUCED ps\n"
             f"  {prog} -p pull\n"
             f"  {prog} update\n"
+            f"  {prog} prune\n"
             f"  {prog} update -q"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     parser.add_argument(
         "-p", action="store_true", dest="parallel",
         help="run the Compose command in parallel tmux panes",
@@ -1564,6 +1577,17 @@ def main(argv=None):
     command = args.command
     if not command:
         parser.print_help()
+        return 0
+
+    if command[0] == "prune":
+        prune_parser = argparse.ArgumentParser(
+            prog=f"{prog} prune",
+            description="Prune stopped non-Compose containers, unused networks and images, and build cache across the Docker node.",
+        )
+        prune_parser.parse_args(command[1:])
+        if args.parallel or args.reverse or args.l is not None:
+            raise ComposeError("prune does not accept -r, -p or -l")
+        prune_resources()
         return 0
 
     if command[0] == "update":

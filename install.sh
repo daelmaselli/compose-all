@@ -2,8 +2,7 @@
 # Install or upgrade compose-all after an interactive confirmation.
 set -eu
 
-revision=main
-source_url=https://raw.githubusercontent.com/daelmaselli/compose-all/$revision
+api_url=https://api.github.com/repos/daelmaselli/compose-all/commits/main
 home=${HOME:-}
 
 fail() {
@@ -76,8 +75,97 @@ for target in "$command_dir" "$config_dir"; do
     [ -w "$parent" ] || fail "directory is not writable: $parent"
 done
 
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/compose-all-install.XXXXXXXX") || fail "cannot create temporary directory"
+command_temp=
+trap '[ -z "$command_temp" ] || rm -f "$command_temp"; rm -rf "$work"' 0
+trap 'exit 1' HUP INT TERM
+curl -fsSL "$api_url" -o "$work/commit.json" || fail "cannot retrieve the current main revision"
+python3 - "$work/commit.json" "$work/metadata" <<'PY'
+import datetime
+import json
+import pathlib
+import re
+import sys
+
+try:
+    data = json.loads(pathlib.Path(sys.argv[1]).read_text())
+    revision = data["sha"]
+    date = data["commit"]["committer"]["date"]
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("invalid revision")
+    timestamp = datetime.datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ")
+    pathlib.Path(sys.argv[2]).write_text(revision + "\n" + timestamp.strftime("%Y-%m-%d_%H%M") + "\n")
+except (OSError, ValueError, TypeError, KeyError) as error:
+    raise SystemExit("Error: invalid revision metadata: " + str(error))
+PY
+revision=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text().splitlines()[0])' "$work/metadata")
+version=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text().splitlines()[1])' "$work/metadata")
+source_url=https://raw.githubusercontent.com/daelmaselli/compose-all/$revision
+curl -fsSL "$source_url/compose-all" -o "$work/compose-all" || fail "command download failed"
+python3 - "$work/compose-all" "$version" "$revision" <<'PY'
+import pathlib
+import re
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text()
+for name, value in (("VERSION", sys.argv[2]), ("REVISION", sys.argv[3])):
+    source, count = re.subn(r'^' + name + r' = "(?:development|unknown)"$', name + ' = "' + value + '"', source, flags=re.MULTILINE)
+    if count != 1:
+        raise SystemExit("Error: downloaded command is missing version metadata")
+path.write_text(source)
+PY
+python3 -m py_compile "$work/compose-all" || fail "downloaded command is invalid"
+
+if [ "$operation" = upgrade ] && [ "$config_exists" = yes ]; then
+    if python3 - "$command_path" "$work/compose-all" <<'PY'
+import pathlib
+import re
+import sys
+
+def normalized(path):
+    source = pathlib.Path(path).read_text()
+    if not re.search(r'^REVISION = "[0-9a-f]{40}"$', source, re.MULTILINE):
+        return None
+    return re.sub(r'^(VERSION|REVISION) = "[^"]*"$', r'\1 = "metadata"', source, flags=re.MULTILINE)
+
+old = normalized(sys.argv[1])
+new = normalized(sys.argv[2])
+sys.exit(0 if old is not None and old == new else 1)
+PY
+    then
+        python3 - "$command_path" <<'PY'
+import pathlib
+import re
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text()
+match = re.search(r'^VERSION = "([0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4})"$', source, re.MULTILINE)
+print("compose-all is already up to date (installed version: " + (match.group(1) if match else "unknown") + ", UTC).")
+PY
+        exit 0
+    fi
+fi
+
 printf 'compose-all %s\n' "$operation"
 printf '  Command: %s\n' "$command_path"
+if [ "$operation" = upgrade ]; then
+    installed_version=$(python3 - "$command_path" <<'PY'
+import pathlib
+import re
+import sys
+
+try:
+    match = re.search(r'^VERSION = "([0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4})"$', pathlib.Path(sys.argv[1]).read_text(), re.MULTILINE)
+except (OSError, UnicodeError):
+    match = None
+print(match.group(1) if match else "unknown")
+PY
+    )
+    printf '  Installed version: %s\n' "$installed_version"
+fi
+printf '  Available version (UTC): %s\n' "$version"
 if [ "$config_exists" = yes ]; then
     printf '  Existing configuration: %s\n' "$config"
     printf '  The existing configuration will be checked before installation.\n'
@@ -116,14 +204,6 @@ case "$answer" in
     y|Y|yes|YES|Yes) ;;
     *) echo 'Cancelled; no changes made.'; exit 0 ;;
 esac
-
-umask 077
-work=$(mktemp -d "${TMPDIR:-/tmp}/compose-all-install.XXXXXXXX") || fail "cannot create temporary directory"
-command_temp=
-trap '[ -z "$command_temp" ] || rm -f "$command_temp"; rm -rf "$work"' 0
-trap 'exit 1' HUP INT TERM
-curl -fsSL "$source_url/compose-all" -o "$work/compose-all" || fail "command download failed"
-python3 -m py_compile "$work/compose-all" || fail "downloaded command is invalid"
 
 # Validate the downloaded command before touching an existing installation.
 python3 - "$work/compose-all" "$config" "$config_exists" <<'PY'

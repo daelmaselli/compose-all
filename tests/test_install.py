@@ -40,6 +40,9 @@ class InstallerTests(unittest.TestCase):
         curl = self.fakebin / "curl"
         curl.write_text('''#!/bin/sh
 case "$2" in
+    https://api.github.com/repos/*/commits/main)
+        printf '%s\\n' '{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commit":{"committer":{"date":"2026-12-19T14:32:00Z"}}}' > "$4"
+        exit 0 ;;
     */compose-all.conf.sample)
         source=$SOURCE_SAMPLE
         if [ -n "${TEST_CONFIG_RACE:-}" ]; then
@@ -114,7 +117,9 @@ exec /bin/cp "$source" "$4"
         code, output = self.run_installer(pipe=True)
         self.assertEqual(code, 0, output)
         self.assertIn("Proceed? [y/N]", output)
-        self.assertEqual(self.system_command.read_bytes(), (ROOT / "compose-all").read_bytes())
+        self.assertIn('VERSION = "2026-12-19_1432"', self.system_command.read_text())
+        self.assertIn('REVISION = "' + 'a' * 40 + '"', self.system_command.read_text())
+        self.assertIn("Available version (UTC): 2026-12-19_1432", output)
         self.assertEqual(self.config.read_bytes(), (ROOT / "compose-all.conf.sample").read_bytes())
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
         self.assertIn("Docker is unavailable", output)
@@ -134,20 +139,47 @@ exec /bin/cp "$source" "$4"
         self.assertEqual(self.config.read_bytes(), original)
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o640)
         self.assertEqual(self.config.stat().st_mtime_ns, before)
-        self.assertEqual(command.read_bytes(), (ROOT / "compose-all").read_bytes())
+        self.assertIn('VERSION = "2026-12-19_1432"', command.read_text())
+        self.assertIn("Installed version: unknown", output)
         backup, = self.home.glob("compose-all-backup-*.tar.gz")
         with tarfile.open(backup) as archive:
             self.assertEqual(archive.extractfile(str(command).lstrip('/')).read(), b"old command\n")
             self.assertEqual(archive.extractfile(str(self.config).lstrip('/')).read(), original)
 
     def test_declining_makes_no_changes(self):
-        """Cancel before downloads, backups or destination creation."""
+        """Cancel before backups or destination creation."""
         code, output = self.run_installer(answer="n")
         self.assertEqual(code, 0, output)
         self.assertIn("Cancelled", output)
         self.assertFalse(self.system_command.exists())
         self.assertFalse(self.config.exists())
         self.assertEqual(list(self.home.glob("compose-all-backup-*.tar.gz")), [])
+
+    def test_up_to_date_skips_confirmation_and_backup(self):
+        """Keep an identical installed command without asking or backing it up."""
+        code, output = self.run_installer()
+        self.assertEqual(code, 0, output)
+        before = self.system_command.stat().st_mtime_ns
+        code, output = self.run_installer(answer="n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("already up to date", output)
+        self.assertNotIn("Proceed?", output)
+        self.assertEqual(self.system_command.stat().st_mtime_ns, before)
+        self.assertEqual(list(self.home.glob("compose-all-backup-*.tar.gz")), [])
+
+    def test_changed_command_with_same_version_upgrades(self):
+        """Detect changes even if the displayed minute is unchanged."""
+        code, output = self.run_installer()
+        self.assertEqual(code, 0, output)
+        self.config.write_text('[compose-all]\ncompose_base_dir = /srv/docker\nservices =\n    web\n')
+        with self.system_command.open("a") as command:
+            command.write("\n# local change\n")
+        code, output = self.run_installer()
+        self.assertEqual(code, 0, output)
+        self.assertIn("Installed version: 2026-12-19_1432", output)
+        self.assertIn("Available version (UTC): 2026-12-19_1432", output)
+        self.assertNotIn("# local change", self.system_command.read_text())
+        self.assertEqual(len(list(self.home.glob("compose-all-backup-*.tar.gz"))), 1)
 
     def test_missing_terminal_fails_without_changes(self):
         """Never interpret piped script input as user confirmation."""
